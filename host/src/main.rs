@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! Lidlink for Windows: lets the Lidlink iPhone app see and control this PC.
 
+mod autostart;
 mod bonjour;
 mod host;
 mod media;
@@ -17,13 +18,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn usage() -> ! {
-    eprintln!("lidlink [--port N] [--pair-url URL] [--dry-input] [--store PATH] [--no-ui]");
+    eprintln!("lidlink [--background] [--port N] [--pair-url URL] [--dry-input] [--store PATH] [--no-ui]");
     std::process::exit(2)
 }
 
 fn main() {
     let mut options = Options { port: None, pair_url: None, dry_input: false, store: store::Store::default_path() };
     let mut show_ui = true;
+    let mut background = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -32,21 +34,46 @@ fn main() {
             "--dry-input" => options.dry_input = true,
             "--store" => options.store = args.next().map(Into::into).unwrap_or_else(|| usage()),
             "--no-ui" => show_ui = false,
+            "--background" => background = true,
             _ => usage(),
         }
     }
     attach_console();
+    if !options.loopback() && already_running() {
+        return;
+    }
     lidlink_capture::init_dpi_awareness();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("tokio runtime");
     let host = Host::new(options);
     runtime.spawn(run(host.clone()));
     if show_ui {
         let _guard = runtime.enter();
-        ui::run(host);
+        ui::run(host, !background);
     } else {
         runtime.block_on(async {
             let _ = tokio::signal::ctrl_c().await;
         });
+    }
+}
+
+/// One Lidlink per user session: a second start shows the first one's window instead. The mutexes stay held for the
+/// life of the process; the installer looks for them before replacing files.
+fn already_running() -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, LPARAM, WPARAM};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, PostMessageW, ASFW_ANY};
+    unsafe {
+        let _ = CreateMutexW(None, false, w!("LidlinkHost"));
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let _ = CreateMutexW(None, false, w!("Global\\LidlinkHost"));
+        if exists {
+            if let Ok(window) = FindWindowW(ui::CLASS, None) {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = PostMessageW(Some(window), ui::WM_SHOW, WPARAM(0), LPARAM(0));
+            }
+        }
+        exists
     }
 }
 

@@ -74,10 +74,19 @@ async fn main() {
     {
         let (udp, sealer, stats, asks) = (udp.clone(), sealer.clone(), stats.clone(), keyframe_asks.clone());
         std::thread::spawn(move || {
-            let mut assemblies: HashMap<(u32, u32), Assembly> = HashMap::new();
-            let mut last: HashMap<u32, u32> = HashMap::new();
+            // As the phone does: a frame still incomplete after 250 ms is given up and a keyframe asked for.
+            let mut assemblies: HashMap<(u32, u32), (Assembly, Instant)> = HashMap::new();
+            let mut delivered: HashMap<u32, u32> = HashMap::new();
             let mut buffer = [0u8; 2048];
             loop {
+                let now = Instant::now();
+                assemblies.retain(|&(display, _), (_, started)| {
+                    let stale = now.duration_since(*started) > Duration::from_millis(250);
+                    if stale && display != audio::TRACK {
+                        asks.lock().unwrap().push(display);
+                    }
+                    !stale
+                });
                 let Ok((n, from)) = udp.recv_from(&mut buffer) else { continue };
                 let Some((header, body)) = sealer.open(&buffer[..n]) else {
                     stats.bad_packets.fetch_add(1, Ordering::Relaxed);
@@ -89,16 +98,14 @@ async fn main() {
                         let _ = udp.send_to(&answer, from);
                     }
                     Kind::Data | Kind::Parity => {
-                        let entry = assemblies.entry((header.display, header.frame)).or_insert_with(|| Assembly::new(header.data_count as usize));
+                        if delivered.get(&header.display).is_some_and(|&d| header.frame <= d) {
+                            continue;
+                        }
+                        let (entry, _) = assemblies.entry((header.display, header.frame)).or_insert_with(|| (Assembly::new(header.data_count as usize), Instant::now()));
                         entry.add(&header, body);
                         if let Some(payload) = entry.payload() {
                             assemblies.remove(&(header.display, header.frame));
-                            if let Some(&previous) = last.get(&header.display) {
-                                if header.frame != previous.wrapping_add(1) {
-                                    asks.lock().unwrap().push(header.display);
-                                }
-                            }
-                            last.insert(header.display, header.frame);
+                            delivered.insert(header.display, header.frame);
                             if header.display == audio::TRACK {
                                 if payload.len() == 1 + 5 + 1920 && &payload[1..6] == audio::PCM_COOKIE {
                                     stats.audio_packets.fetch_add(1, Ordering::Relaxed);
@@ -111,7 +118,6 @@ async fn main() {
                                 stats.bad_packets.fetch_add(1, Ordering::Relaxed);
                             }
                         }
-                        assemblies.retain(|&(_, f), _| f + 30 > header.frame);
                     }
                     Kind::Answer => {}
                 }

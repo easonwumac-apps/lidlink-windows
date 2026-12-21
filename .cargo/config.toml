@@ -1,6 +1,10 @@
 [build]
 jobs = 8
 
+# The C runtime is linked in, so lidlink.exe runs on a PC without the Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
 [env]
-OPENSSL_DIR = { value = "vcpkg_installed/x64-windows-static-md", relative = true }
+OPENSSL_DIR = { value = "vcpkg_installed/x64-windows-static", relative = true }
 OPENSSL_STATIC = "1"

@@ -28,9 +28,15 @@ So ⌘C copies and ⌘V pastes, as on a Mac.
 
 ## Use it
 
-1. Run `lidlink.exe`. A window shows a QR code.
-2. When Windows asks whether to allow Lidlink on networks, allow it on private networks.
+1. Download `Lidlink-Setup-<version>.exe` from [Releases](https://github.com/easonwumac-apps/lidlink-windows/releases)
+   and run it. Until the app is signed, Windows SmartScreen may say "Windows protected your PC": click **More info**,
+   then **Run anyway**.
+2. Leave "Launch Lidlink" checked at the end. A window shows a QR code.
 3. In the Lidlink app, add a computer and scan the code.
+
+Lidlink keeps running in the notification area, also after you close its window, and starts when you sign in, so your
+phone can reach the PC whenever it is on. Click the tray icon to show the code again; right-click it to quit or to turn
+off **Start with Windows**.
 
 The code changes every three minutes; **New Code** makes a new one at once. Phones paired before stay paired until you
 remove them in the window.
@@ -42,11 +48,19 @@ Requirements: Windows 10 or 11 (x64), Visual Studio 2022 with the C++ workload (
 From a Developer PowerShell for Visual Studio, in this folder:
 
 ```powershell
-vcpkg install --triplet x64-windows-static-md
+vcpkg install --triplet x64-windows-static
 cargo build --release
 ```
 
 The program is `target\release\lidlink.exe`.
+
+To build the installer, install [Inno Setup 6](https://jrsoftware.org/isdl.php) and run, after the release build:
+
+```powershell
+iscc /DAppVersion=0.1.0 installer\lidlink.iss
+```
+
+The installer is `target\installer\Lidlink-Setup-0.1.0.exe`.
 
 ## License
 

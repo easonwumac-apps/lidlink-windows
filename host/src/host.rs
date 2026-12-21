@@ -163,6 +163,14 @@ impl Host {
         (identity, state.away_port)
     }
 
+    /// Before quitting: the router's port mapping is given back and held keys are let go.
+    pub fn shutdown(&self) {
+        drop(self.away.lock().unwrap().take());
+        if let Some(injector) = self.injector.lock().unwrap().as_mut() {
+            injector.release_all();
+        }
+    }
+
     pub fn set_away(&self, away: lidlink_away::Away) {
         {
             let mut state = self.state.lock().unwrap();
