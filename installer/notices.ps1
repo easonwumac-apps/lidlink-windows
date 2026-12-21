@@ -3,7 +3,7 @@
 param([string]$CargoAbout = 'cargo-about')
 $ErrorActionPreference = 'Stop'
 $out = 'target\release\THIRD-PARTY-NOTICES.txt'
-& $CargoAbout generate --offline --fail about.hbs -o $out
+& $CargoAbout generate --locked --fail about.hbs -o $out
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $openssl = Get-Content 'vcpkg_installed\x64-windows-static\share\openssl\copyright' -Raw
 $rule = '=' * 80
