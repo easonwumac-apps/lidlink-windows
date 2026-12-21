@@ -69,13 +69,16 @@ cargo build --release
 
 The program is `target\release\lidlink.exe`.
 
-To build the installer, install [Inno Setup 6](https://jrsoftware.org/isdl.php) and run, after the release build:
+To build the installer, install [Inno Setup 6](https://jrsoftware.org/isdl.php) and
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) (`cargo install cargo-about --locked`), then run, after the
+release build:
 
 ```powershell
-iscc /DAppVersion=0.1.0 installer\lidlink.iss
+.\installer\notices.ps1
+iscc /DAppVersion=0.1.2 installer\lidlink.iss
 ```
 
-The installer is `target\installer\Lidlink-Setup-0.1.0.exe`.
+The installer is `target\installer\Lidlink-Setup-0.1.2.exe`.
 
 ## License
 

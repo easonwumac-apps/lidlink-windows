@@ -51,6 +51,17 @@ jobs:
       - run: cargo build --release --locked
       - run: cargo test --locked
 
+      - name: Third-party notices
+        shell: pwsh
+        run: |
+          $tar = "$env:RUNNER_TEMP\cargo-about.tar.gz"
+          Invoke-WebRequest https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz -OutFile $tar
+          if ((Get-FileHash $tar -Algorithm SHA256).Hash -ne '9E2942533EF1C592C4A70BDB384CAE1550A3F5FC9AE40379B6662E3D2F16FE02') {
+            throw 'The cargo-about download does not match its checksum'
+          }
+          tar -xzf $tar -C $env:RUNNER_TEMP
+          ./installer/notices.ps1 -CargoAbout "$env:RUNNER_TEMP\cargo-about-0.9.3-x86_64-pc-windows-msvc\cargo-about.exe"
+
       - name: Build installer
         shell: pwsh
         env:
