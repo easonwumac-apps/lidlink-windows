@@ -6,7 +6,7 @@
 Control a Windows PC from the Lidlink app on iPhone and iPad: see its screens, use the mouse and keyboard, hear its
 sound, share the clipboard and send files either way, at home or away.
 
-**[Download the latest version for Windows 10 and 11 (64-bit)](https://github.com/easonwumac-apps/lidlink-windows/releases/latest/download/Lidlink-Setup.exe)**
+**[Download the latest version for Windows 11, and Windows 10 version 2004 or later (64-bit)](https://github.com/easonwumac-apps/lidlink-windows/releases/latest/download/Lidlink-Setup.exe)**
 
 ## What works
 
@@ -20,7 +20,7 @@ sound, share the clipboard and send files either way, at home or away.
 - Files: send from the phone (they land in Downloads), send files from the PC with **Send Files to Phone…** in the
   tray menu, and browse the PC's Desktop, Documents, Downloads, Pictures, Music and Videos from the Files app
 - Pictures of the PC's screens on the phone's home screen, and sharp screenshots
-- Darkening the PC's own screens while you work on it from the phone (Windows 10 version 2004 or later)
+- Darkening the PC's own screens while you work on it from the phone
 - Sleep, restart and shut down from the phone, and waking other computers on the same network
 - Adding the PC from a phone nearby without the code: both show the same six digits and you allow it on the PC
 - Connecting from outside the home network, without a VPN or opening ports

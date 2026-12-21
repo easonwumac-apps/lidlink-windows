@@ -2,7 +2,7 @@
 ; (run from the repository root, after `cargo build --release`).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.1"
 #endif
 
 #define AppName "Lidlink"
@@ -26,7 +26,8 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+; Version 2004: the first that keeps the darkening windows out of what the phone sees.
+MinVersion=10.0.19041
 ; The autostart value is per user (HKCU, as the app's tray menu uses it). It lands in the account that
 ; approves the UAC prompt, which is the signed-in user unless an administrator password is typed for another account.
 UsedUserAreasWarning=no
