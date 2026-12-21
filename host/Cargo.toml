@@ -1,0 +1,45 @@
+[package]
+name = "lidlink-host"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lidlink"
+path = "src/main.rs"
+
+[[bin]]
+name = "lidlink-testphone"
+path = "src/testphone.rs"
+
+[dependencies]
+lidlink-core = { path = "../core" }
+lidlink-capture = { path = "../capture" }
+lidlink-input = { path = "../input" }
+lidlink-audio = { path = "../audio" }
+lidlink-files = { path = "../files" }
+lidlink-away = { path = "../away" }
+tokio = { version = "1", features = ["full"] }
+openssl = "0.10"
+tokio-openssl = "0.6"
+socket2 = "0.5"
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+qrcode = { version = "0.14", default-features = false }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_NetworkManagement_Dns",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_SystemInformation",
+    "Win32_System_Memory",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Console",
+    "Win32_NetworkManagement_Ndis",
+] }

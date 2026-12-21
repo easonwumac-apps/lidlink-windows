@@ -1,0 +1,19 @@
+[package]
+name = "lidlink-input"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+lidlink-core = { path = "../core" }
+png = "0.18.1"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_WindowsAndMessaging",
+] }

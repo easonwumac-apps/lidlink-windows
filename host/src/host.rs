@@ -1,0 +1,424 @@
+//! Everything one running host knows: its id, its phones and the pairing code on screen, and the linked sessions.
+
+use crate::session::Session;
+use crate::store::{State, Store};
+use crate::tls::PskTable;
+use lidlink_core::pairing::{self, Pairing};
+use lidlink_core::wire::{frame, clip_kinds, HostInfo};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const CODE_LIFETIME: Duration = Duration::from_secs(3 * 60);
+pub const BUILD: i64 = 1;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Fixed loopback port for scripted runs: no Bonjour, no firewall prompt.
+    pub port: Option<u16>,
+    /// A fixed pairing code (tests).
+    pub pair_url: Option<String>,
+    /// Log input instead of injecting it, and leave the clipboard alone.
+    pub dry_input: bool,
+    pub store: PathBuf,
+}
+
+impl Options {
+    pub fn loopback(&self) -> bool {
+        self.port.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UiState {
+    pub name: String,
+    pub pair_url: String,
+    pub expires_in: u64,
+    /// (device slot, phone name, online)
+    pub devices: Vec<(String, String, bool)>,
+}
+
+struct Codes {
+    pending: Pairing,
+    until: Instant,
+}
+
+pub struct Host {
+    pub id: String,
+    pub name: String,
+    pub options: Options,
+    store: Store,
+    state: Mutex<State>,
+    codes: Mutex<Codes>,
+    pub psk: PskTable,
+    sessions: Mutex<HashMap<u64, Arc<Session>>>,
+    next_session: AtomicU64,
+    pub port: AtomicU16,
+    injector: Mutex<Option<lidlink_input::Injector>>,
+    cursor: Mutex<Option<lidlink_input::CursorWatch>>,
+    clipboard: Mutex<Option<lidlink_audio::Clipboard>>,
+    pub files: Arc<lidlink_files::FileService>,
+    pub received: lidlink_files::FileReceiver,
+    pub away: Mutex<Option<lidlink_away::Away>>,
+    pub ui: tokio::sync::watch::Sender<UiState>,
+}
+
+pub fn computer_name() -> String {
+    pairing::clean_name(&std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()))
+}
+
+impl Host {
+    pub fn new(options: Options) -> Arc<Host> {
+        let store = Store::new(options.store.clone());
+        let mut state = store.load();
+        if state.host_id.len() != 10 {
+            state.host_id = pairing::code(10);
+            store.save(&state);
+        }
+        let name = computer_name();
+        let fixed = options.pair_url.as_deref().and_then(Pairing::from_url);
+        let pending = fixed.clone().unwrap_or_else(|| Pairing::new(&state.host_id, &name));
+        let id = fixed.map(|p| p.host).unwrap_or_else(|| state.host_id.clone());
+        let inbox = if options.dry_input { options.store.with_file_name("inbox") } else { lidlink_files::downloads_folder() };
+        let show = !options.dry_input;
+        let received = lidlink_files::FileReceiver::new(inbox, Box::new(move |path| {
+            eprintln!("file: received {}", path.display());
+            if show {
+                let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
+            }
+        }));
+        let injector = (!options.dry_input).then(|| lidlink_input::Injector::new(Box::new(lidlink_capture::display_bounds)));
+        let host = Arc::new(Host {
+            id,
+            name,
+            options,
+            store,
+            state: Mutex::new(state),
+            codes: Mutex::new(Codes { pending, until: Instant::now() + CODE_LIFETIME }),
+            psk: Default::default(),
+            sessions: Mutex::new(HashMap::new()),
+            next_session: AtomicU64::new(1),
+            port: AtomicU16::new(0),
+            injector: Mutex::new(injector),
+            cursor: Mutex::new(None),
+            clipboard: Mutex::new(None),
+            files: Arc::new(lidlink_files::FileService::new()),
+            received,
+            away: Mutex::new(None),
+            ui: tokio::sync::watch::channel(UiState::default()).0,
+        });
+        host.keys_changed();
+        if !host.options.dry_input {
+            let weak = Arc::downgrade(&host);
+            let clipboard = lidlink_audio::Clipboard::start(Box::new(move |text| {
+                if let Some(host) = weak.upgrade() {
+                    host.broadcast_if(frame::CLIPBOARD, text.as_bytes(), |s| s.clip_kinds() & clip_kinds::TEXT != 0);
+                }
+            }));
+            *host.clipboard.lock().unwrap() = Some(clipboard);
+        }
+        host
+    }
+
+    pub fn next_session_id(&self) -> u64 {
+        self.next_session.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Paired phones plus the code on screen.
+    pub fn pairings(&self) -> Vec<Pairing> {
+        let mut list = self.state.lock().unwrap().devices.clone();
+        list.push(self.codes.lock().unwrap().pending.clone());
+        list
+    }
+
+    fn keys_changed(&self) {
+        let mut table = HashMap::new();
+        for pairing in self.pairings() {
+            for (identity, psk) in pairing.psk_entries() {
+                table.insert(identity, psk);
+            }
+        }
+        *self.psk.write().unwrap() = table;
+        if let Some(away) = self.away.lock().unwrap().as_ref() {
+            away.update(self.pairings());
+        }
+        self.refresh_ui();
+    }
+
+    /// The away link's certificate, made once and kept, since phones pin its fingerprint.
+    pub fn away_identity(&self) -> (lidlink_away::Identity, u16) {
+        let mut state = self.state.lock().unwrap();
+        let identity = match (&state.cert, &state.key) {
+            (Some(cert), Some(key)) => lidlink_away::Identity { cert_der: cert.clone(), key_der: key.clone() },
+            _ => {
+                let identity = lidlink_away::Identity::generate();
+                state.cert = Some(identity.cert_der.clone());
+                state.key = Some(identity.key_der.clone());
+                self.store.save(&state);
+                identity
+            }
+        };
+        (identity, state.away_port)
+    }
+
+    pub fn set_away(&self, away: lidlink_away::Away) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.away_port != away.port() {
+                state.away_port = away.port();
+                self.store.save(&state);
+            }
+        }
+        away.update(self.pairings());
+        *self.away.lock().unwrap() = Some(away);
+        self.refresh_ui();
+    }
+
+    pub fn fingerprint(&self) -> Option<[u8; 32]> {
+        self.state.lock().unwrap().cert.as_ref().map(|c| pairing::sha256(&[c]))
+    }
+
+    pub fn tailnet(&self) -> Option<String> {
+        let port = self.port.load(Ordering::Relaxed);
+        if port == 0 || self.options.loopback() {
+            return None;
+        }
+        crate::netif::tailnet().map(|ip| format!("{ip}:{port}"))
+    }
+
+    pub fn pair_url(&self) -> String {
+        let pending = self.codes.lock().unwrap().pending.clone();
+        pending.url(self.tailnet().as_deref(), self.fingerprint().as_ref().map(|f| &f[..]))
+    }
+
+    /// Once a second: a code past its lifetime is replaced.
+    pub fn tick(&self) {
+        let learned = self.away.lock().unwrap().as_ref().map(|a| a.take_learned()).unwrap_or_default();
+        for (device, fingerprint) in learned {
+            self.set_fingerprint(&device, &fingerprint);
+        }
+        let expired = {
+            let mut codes = self.codes.lock().unwrap();
+            if self.options.pair_url.is_none() && Instant::now() > codes.until {
+                codes.pending = Pairing::new(&self.id, &self.name);
+                codes.until = Instant::now() + CODE_LIFETIME;
+                true
+            } else {
+                false
+            }
+        };
+        if expired {
+            self.keys_changed();
+        } else {
+            self.refresh_ui();
+        }
+    }
+
+    pub fn new_code(&self) {
+        {
+            let mut codes = self.codes.lock().unwrap();
+            if self.options.pair_url.is_some() {
+                return;
+            }
+            codes.pending = Pairing::new(&self.id, &self.name);
+            codes.until = Instant::now() + CODE_LIFETIME;
+        }
+        self.keys_changed();
+    }
+
+    pub fn refresh_ui(&self) {
+        let online: Vec<String> = self.sessions.lock().unwrap().values().filter_map(|s| s.device_slot()).collect();
+        let devices = self
+            .state
+            .lock()
+            .unwrap()
+            .devices
+            .iter()
+            .map(|d| (d.device.clone(), d.device_name.clone().unwrap_or_else(|| d.device.clone()), online.contains(&d.device)))
+            .collect();
+        let expires_in = self.codes.lock().unwrap().until.saturating_duration_since(Instant::now()).as_secs();
+        let state = UiState { name: self.name.clone(), pair_url: self.pair_url(), expires_in, devices };
+        self.ui.send_replace(state);
+    }
+
+    pub fn info(&self) -> HostInfo {
+        HostInfo {
+            name: self.name.clone(),
+            model: "Windows PC".into(),
+            displays: lidlink_capture::displays(),
+            can_capture: true,
+            can_control: true,
+            build: BUILD,
+            tailnet: self.tailnet(),
+            wake: None,
+            rekey: Some(true),
+        }
+    }
+
+    /// The pairing a Hello belongs to and whether it came on the current key; None if refused.
+    pub fn check_hello(&self, device: &str, proof: &[u8]) -> Option<(Pairing, bool)> {
+        let pairing = self.pairings().into_iter().find(|p| p.device == device)?;
+        let current = pairing.check_hello(proof)?;
+        Some((pairing, current))
+    }
+
+    /// A phone linked: a known one gets its name updated; the code on screen becomes a device and is replaced.
+    pub fn paired(&self, device: &Pairing, phone_name: &str, confirmed_new_key: bool) {
+        let used_code = {
+            let mut state = self.state.lock().unwrap();
+            let used_code = if let Some(known) = state.devices.iter_mut().find(|d| d.device == device.device) {
+                known.device_name = Some(phone_name.to_string());
+                if confirmed_new_key {
+                    known.previous = None;
+                }
+                false
+            } else {
+                let mut added = device.clone();
+                added.device_name = Some(phone_name.to_string());
+                added.added = lidlink_core::swift_now();
+                state.devices.retain(|d| d.device_name.as_deref() != Some(phone_name));
+                state.devices.push(added);
+                true
+            };
+            self.store.save(&state);
+            used_code
+        };
+        if used_code {
+            self.new_code();
+        } else {
+            self.keys_changed();
+        }
+    }
+
+    pub fn rekey(&self, device: &str, key: &[u8], generation: i64, from: i64) -> Option<Pairing> {
+        let mut state = self.state.lock().unwrap();
+        let index = state.devices.iter().position(|d| d.device == device)?;
+        let next = state.devices[index].rekeyed(key, generation, from)?;
+        state.devices[index] = next.clone();
+        self.store.save(&state);
+        drop(state);
+        self.keys_changed();
+        Some(next)
+    }
+
+    pub fn set_fingerprint(&self, device: &str, fingerprint: &[u8]) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(d) = state.devices.iter_mut().find(|d| d.device == device) {
+            if d.fingerprint.as_deref() != Some(fingerprint) {
+                d.fingerprint = Some(fingerprint.to_vec());
+                self.store.save(&state);
+            }
+        }
+    }
+
+    /// Removes a phone; its links are told and dropped.
+    pub fn remove(&self, device: &str) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.devices.retain(|d| d.device != device);
+            self.store.save(&state);
+        }
+        self.keys_changed();
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.device_slot().as_deref() == Some(device)).cloned().collect();
+        for session in sessions {
+            session.deny();
+        }
+    }
+
+    pub fn add_session(&self, session: Arc<Session>) {
+        self.sessions.lock().unwrap().insert(session.id, session);
+    }
+
+    /// A phone that came back on a new link replaces its old one, which may not know it dropped.
+    pub fn replace_older(&self, session: &Arc<Session>) {
+        let slot = session.device_slot();
+        let files = session.files_app();
+        let old: Vec<Arc<Session>> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| s.id != session.id && s.device_slot() == slot && s.files_app() == files)
+            .cloned()
+            .collect();
+        for s in old {
+            s.close();
+        }
+    }
+
+    pub fn remove_session(self: &Arc<Self>, id: u64) {
+        let removed = self.sessions.lock().unwrap().remove(&id);
+        if let Some(session) = removed {
+            session.stop();
+        }
+        self.online_changed();
+    }
+
+    /// Something changed about who is linked: the pointer watch runs only while a phone is, held keys are let go.
+    pub fn online_changed(self: &Arc<Self>) {
+        let any = self.sessions.lock().unwrap().values().any(|s| s.device_slot().is_some());
+        if !any {
+            self.received.abort_all();
+            if let Some(injector) = self.injector.lock().unwrap().as_mut() {
+                injector.release_all();
+            }
+            *self.cursor.lock().unwrap() = None;
+        } else {
+            let mut cursor = self.cursor.lock().unwrap();
+            if cursor.is_none() {
+                let (a, b) = (Arc::downgrade(self), Arc::downgrade(self));
+                *cursor = Some(lidlink_input::CursorWatch::start(
+                    Box::new(lidlink_capture::locate),
+                    Box::new(move |state| {
+                        if let Some(h) = a.upgrade() {
+                            h.broadcast(frame::CURSOR, &state.encoded());
+                        }
+                    }),
+                    Box::new(move |image| {
+                        if let Some(h) = b.upgrade() {
+                            h.broadcast(frame::CURSOR_IMAGE, &image.encoded());
+                        }
+                    }),
+                ));
+            } else if let Some(cursor) = cursor.as_ref() {
+                cursor.resend();
+            }
+        }
+        self.refresh_ui();
+    }
+
+    pub fn input(&self, event: &lidlink_core::wire::InputEvent) {
+        match self.injector.lock().unwrap().as_mut() {
+            Some(injector) => injector.handle(event),
+            None => {
+                if !matches!(event, lidlink_core::wire::InputEvent::Move { .. }) {
+                    eprintln!("input: {event:?}");
+                }
+            }
+        }
+    }
+
+    pub fn set_clipboard(&self, text: &str) {
+        match self.clipboard.lock().unwrap().as_ref() {
+            Some(clipboard) => clipboard.set(text),
+            None => eprintln!("clipboard: {} bytes from the phone", text.len()),
+        }
+    }
+
+    pub fn current_clipboard(&self) -> Option<String> {
+        self.clipboard.lock().unwrap().as_ref().and_then(|c| c.current())
+    }
+
+    pub fn broadcast(&self, kind: u8, payload: &[u8]) {
+        self.broadcast_if(kind, payload, |_| true);
+    }
+
+    pub fn broadcast_if(&self, kind: u8, payload: &[u8], wants: impl Fn(&Session) -> bool) {
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        for s in sessions.iter().filter(|s| s.device_slot().is_some() && wants(s)) {
+            s.send(kind, payload);
+        }
+    }
+}

@@ -1,0 +1,6 @@
+[build]
+jobs = 8
+
+[env]
+OPENSSL_DIR = { value = "vcpkg_installed/x64-windows-static-md", relative = true }
+OPENSSL_STATIC = "1"
