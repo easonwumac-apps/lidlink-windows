@@ -53,8 +53,25 @@ lift the darkened screens, to quit, or to turn off **Open at login**.
 
 The code changes every three minutes. Phones paired before stay paired until you remove them with **×** in the window.
 
-Once a day Lidlink asks GitHub whether a newer version is out, sending only its own version number. When there is one,
-the tray menu offers to download it; installing it over the old one keeps your paired phones.
+When a newer version is out, the tray menu offers to download it; installing it over the old one keeps your paired
+phones.
+
+## Privacy
+
+Lidlink sends the picture, sound, input and files only between this PC and the phones you pair with it, encrypted.
+
+To be reachable when your phone is away from home, Lidlink uses two kinds of servers:
+
+- A small service run by Lidlink's author (`lidlink-ai.easonwumac.workers.dev`). For each paired phone it keeps this
+  PC's latest address, sealed with that pairing's key so the service cannot read it, and passes the phone's sealed call
+  to the PC. Nothing else goes through it.
+- Public STUN servers from Google and Cloudflare, which tell the PC its public address.
+
+These servers see the PC's IP address. Once a day Lidlink also asks GitHub whether a newer version is out, sending only
+its version number.
+
+Turn either off from the tray icon: **Connect from away** and **Check for updates**. With **Connect from away** off,
+phones reach the PC only on the same network.
 
 ## Build
 
@@ -75,10 +92,10 @@ release build:
 
 ```powershell
 .\installer\notices.ps1
-iscc /DAppVersion=0.1.2 installer\lidlink.iss
+iscc /DAppVersion=0.1.3 installer\lidlink.iss
 ```
 
-The installer is `target\installer\Lidlink-Setup-0.1.2.exe`.
+The installer is `target\installer\Lidlink-Setup-0.1.3.exe`.
 
 ## License
 

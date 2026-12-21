@@ -77,6 +77,7 @@ fn render(args: &[String]) -> windows::core::Result<()> {
             date_locale: Some(lang.words().locale),
             copied: option("--copied").is_some(),
             autostart: option("--autostart").is_some(),
+            away_enabled: option("--away-off").is_none(),
             scroll: option("--scroll").and_then(|v| v.parse().ok()).unwrap_or(0.0),
             hover: None,
             scale,

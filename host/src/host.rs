@@ -39,6 +39,8 @@ pub struct UiState {
     pub devices: Vec<UiDevice>,
     /// A newer release, once the update check has found one.
     pub update: Option<UiUpdate>,
+    pub away_enabled: bool,
+    pub update_check: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +85,10 @@ pub struct Host {
     pub files: Arc<lidlink_files::FileService>,
     pub received: lidlink_files::FileReceiver,
     pub away: Mutex<Option<lidlink_away::Away>>,
+    /// Held while the away link is being started or stopped, so quick switch flips settle on the last one.
+    pub away_turn: tokio::sync::Mutex<()>,
+    /// The async runtime, for work the UI thread starts.
+    pub runtime: std::sync::OnceLock<tokio::runtime::Handle>,
     pub ui: tokio::sync::watch::Sender<UiState>,
 }
 
@@ -132,6 +138,8 @@ impl Host {
             files: Arc::new(lidlink_files::FileService::new()),
             received,
             away: Mutex::new(None),
+            away_turn: tokio::sync::Mutex::new(()),
+            runtime: std::sync::OnceLock::new(),
             ui: tokio::sync::watch::channel(UiState::default()).0,
         });
         host.keys_changed();
@@ -215,6 +223,46 @@ impl Host {
         away.update(self.pairings());
         *self.away.lock().unwrap() = Some(away);
         self.refresh_ui();
+    }
+
+    pub fn away_enabled(&self) -> bool {
+        self.state.lock().unwrap().away_enabled
+    }
+
+    pub fn update_check_enabled(&self) -> bool {
+        self.state.lock().unwrap().update_check
+    }
+
+    /// Saves a switch; false (and nothing changed) if it can't reach the disk, so a switch the user turned off never comes back on at restart.
+    fn save_switch(&self, field: fn(&mut State) -> &mut bool, on: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let before = std::mem::replace(field(&mut state), on);
+        if self.store.save(&state) {
+            return true;
+        }
+        *field(&mut state) = before;
+        false
+    }
+
+    /// Off stops new away connections at once (sessions already open may go on); on starts the link again.
+    pub fn set_away_enabled(self: &Arc<Self>, on: bool) {
+        if !self.save_switch(|s| &mut s.away_enabled, on) {
+            return;
+        }
+        if !on {
+            drop(self.away.lock().unwrap().take());
+        }
+        self.refresh_ui();
+        if let Some(runtime) = self.runtime.get().filter(|_| !self.options.loopback()) {
+            let host = self.clone();
+            runtime.spawn(async move { crate::sync_away(&host).await });
+        }
+    }
+
+    pub fn set_update_check(&self, on: bool) {
+        if self.save_switch(|s| &mut s.update_check, on) {
+            self.refresh_ui();
+        }
     }
 
     pub fn fingerprint(&self) -> Option<[u8; 32]> {
@@ -316,11 +364,17 @@ impl Host {
             .collect();
         let expires_in = self.codes.lock().unwrap().until.saturating_duration_since(Instant::now()).as_secs();
         let pair_url = self.pair_url();
+        let (away_enabled, update_check) = {
+            let state = self.state.lock().unwrap();
+            (state.away_enabled, state.update_check)
+        };
         self.ui.send_modify(|ui| {
             ui.name = self.name.clone();
             ui.pair_url = pair_url;
             ui.expires_in = expires_in;
             ui.devices = devices;
+            ui.away_enabled = away_enabled;
+            ui.update_check = update_check;
         });
     }
 

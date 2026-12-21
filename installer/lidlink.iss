@@ -2,7 +2,7 @@
 ; (run from the repository root, after `cargo build --release`).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.2"
+  #define AppVersion "0.1.3"
 #endif
 
 #define AppName "Lidlink"
@@ -44,8 +44,8 @@ CloseApplications=yes
 RestartApplications=no
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "chinesetraditional"; MessagesFile: "ChineseTraditional.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "privacy-en.txt"
+Name: "chinesetraditional"; MessagesFile: "ChineseTraditional.isl"; InfoBeforeFile: "privacy-zh.txt"
 
 [CustomMessages]
 english.StartAtSignIn=Start Lidlink when I sign in

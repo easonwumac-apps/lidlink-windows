@@ -22,19 +22,21 @@ pub struct Offer {
     pub url: String,
 }
 
-/// Looks for a newer release shortly after start and then daily; failures are logged and retried at the next check.
+/// Looks for a newer release shortly after start and then daily, while its switch is on; failures are logged and retried at the next check.
 pub fn start(host: Arc<Host>) {
     tokio::spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
-            match tokio::task::spawn_blocking(check).await {
-                Ok(Ok(Some(offer))) => {
-                    eprintln!("update: {} is available", offer.version);
-                    host.set_update(offer.version, offer.url);
+            if host.update_check_enabled() {
+                match tokio::task::spawn_blocking(check).await {
+                    Ok(Ok(Some(offer))) => {
+                        eprintln!("update: {} is available", offer.version);
+                        host.set_update(offer.version, offer.url);
+                    }
+                    Ok(Ok(None)) => eprintln!("update: up to date"),
+                    Ok(Err(e)) => eprintln!("update: check failed: {e}"),
+                    Err(e) => eprintln!("update: check failed: {e}"),
                 }
-                Ok(Ok(None)) => eprintln!("update: up to date"),
-                Ok(Err(e)) => eprintln!("update: check failed: {e}"),
-                Err(e) => eprintln!("update: check failed: {e}"),
             }
             tokio::time::sleep(CHECK_EVERY).await;
         }

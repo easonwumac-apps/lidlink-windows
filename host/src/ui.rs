@@ -38,6 +38,8 @@ const ID_MENU_QUIT: usize = 202;
 const ID_MENU_SEND_FILES: usize = 203;
 const ID_MENU_LIFT: usize = 204;
 const ID_MENU_UPDATE: usize = 205;
+const ID_MENU_AWAY: usize = 206;
+const ID_MENU_UPDATE_CHECK: usize = 207;
 const TIMER_REFRESH: usize = 1;
 const TIMER_COPIED: usize = 2;
 const TIMER_CLIPBOARD: usize = 3;
@@ -245,6 +247,10 @@ unsafe fn tray_menu(window: HWND) {
     let _ = AppendMenuW(menu, MF_STRING, ID_MENU_SHOW, &HSTRING::from(words.tray_show));
     let checked = if crate::autostart::enabled() { MF_CHECKED } else { MF_UNCHECKED };
     let _ = AppendMenuW(menu, MF_STRING | checked, ID_MENU_AUTOSTART, &HSTRING::from(words.open_at_login));
+    let checked = if state.away_enabled { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(menu, MF_STRING | checked, ID_MENU_AWAY, &HSTRING::from(words.away_switch));
+    let checked = if state.update_check { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(menu, MF_STRING | checked, ID_MENU_UPDATE_CHECK, &HSTRING::from(words.updates_switch));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, ID_MENU_QUIT, &HSTRING::from(words.tray_quit));
     let mut point = POINT::default();
@@ -290,6 +296,7 @@ impl Ui {
                 date_locale: None,
                 copied: self.copied,
                 autostart: self.autostart,
+                away_enabled: state.away_enabled,
                 scroll: self.scroll,
                 hover: self.hover.clone(),
                 scale: self.scale,
@@ -498,6 +505,17 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
                     crate::autostart::set(!crate::autostart::enabled());
                     with(|u| u.autostart = crate::autostart::enabled());
                     let _ = InvalidateRect(Some(window), None, false);
+                }
+                ID_MENU_AWAY => {
+                    if let Some(host) = HOST.get() {
+                        host.set_away_enabled(!host.away_enabled());
+                    }
+                    let _ = InvalidateRect(Some(window), None, false);
+                }
+                ID_MENU_UPDATE_CHECK => {
+                    if let Some(host) = HOST.get() {
+                        host.set_update_check(!host.update_check_enabled());
+                    }
                 }
                 ID_MENU_QUIT => quit(window),
                 ID_MENU_LIFT => {

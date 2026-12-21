@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
     #[serde(default)]
@@ -19,6 +19,22 @@ pub struct State {
     pub key: Option<Vec<u8>>,
     #[serde(default)]
     pub away_port: u16,
+    /// Away-from-home link: contacts the author's rendezvous server and public STUN servers.
+    #[serde(default = "yes")]
+    pub away_enabled: bool,
+    /// The daily check for a newer release.
+    #[serde(default = "yes")]
+    pub update_check: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for State {
+    fn default() -> State {
+        State { host_id: String::new(), devices: Vec::new(), cert: None, key: None, away_port: 0, away_enabled: true, update_check: true }
+    }
 }
 
 pub struct Store {
@@ -136,5 +152,17 @@ mod tests {
         assert!(store.load().unwrap().host_id.is_empty());
         assert!(!dir.join("state.bin").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switches_default_to_on_and_survive_a_round_trip() {
+        let old: State = serde_json::from_str(r#"{"hostId":"abcdefghjk","devices":[],"awayPort":4000}"#).unwrap();
+        assert!(old.away_enabled && old.update_check);
+        assert!(State::default().away_enabled && State::default().update_check);
+        let off = State { away_enabled: false, update_check: false, ..Default::default() };
+        let back: State = serde_json::from_slice(&serde_json::to_vec(&off).unwrap()).unwrap();
+        assert!(!back.away_enabled && !back.update_check);
+        let mixed: State = serde_json::from_str(r#"{"updateCheck":false}"#).unwrap();
+        assert!(mixed.away_enabled && !mixed.update_check);
     }
 }

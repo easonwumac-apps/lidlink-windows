@@ -162,6 +162,7 @@ pub struct View<'a> {
     pub date_locale: Option<&'a str>,
     pub copied: bool,
     pub autostart: bool,
+    pub away_enabled: bool,
     pub scroll: f32,
     pub hover: Option<Hit>,
     pub scale: f32,
@@ -749,8 +750,8 @@ fn draw(gfx: &Gfx, rt: &ID2D1RenderTarget, cache: &mut Cache, art: &Art, v: &Vie
     p.circle(knob_x, toggle.y + 10.0, 8.0, rgb(0.97, 0.97, 0.97));
     out.hits.push((Rect::new(PAD, FOOTER_Y, toggle.x + toggle.w - PAD, 26.0), Hit::OpenAtLogin));
 
-    let none = v.devices.is_empty();
-    let away = if none { w.away_later } else { w.away };
+    let none = v.devices.is_empty() || !v.away_enabled;
+    let away = if !v.away_enabled { w.away_off } else if none { w.away_later } else { w.away };
     let away_w = p.gfx.measure(away, 11.0, MEDIUM);
     let cap_w = (10.0 + 14.0 + 6.0 + away_w + 10.0).min(WIDTH - 2.0 * PAD - toggle.x - toggle.w - 20.0 + PAD);
     let cap = Rect::new(WIDTH - PAD - cap_w, FOOTER_Y + 1.0, cap_w, 24.0);

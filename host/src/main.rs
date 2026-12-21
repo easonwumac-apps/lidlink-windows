@@ -74,6 +74,7 @@ fn main() {
             return;
         }
     };
+    let _ = host.runtime.set(runtime.handle().clone());
     runtime.spawn(run(host.clone()));
     if show_ui {
         let _guard = runtime.enter();
@@ -129,7 +130,7 @@ async fn run(host: Arc<Host>) {
     tokio::spawn(server::serve(host.clone(), listener, context));
     let mut nearby = None;
     if !host.options.loopback() {
-        start_away(&host).await;
+        sync_away(&host).await;
         nearby = start_nearby(&host);
         if !host.options.dry_input {
             update::start(host.clone());
@@ -158,6 +159,17 @@ fn start_nearby(host: &Arc<Host>) -> Option<nearby::Nearby> {
         None => eprintln!("nearby: not advertising"),
     }
     started
+}
+
+/// Makes the away link match its switch: started when on and not running, dropped when off.
+pub async fn sync_away(host: &Arc<Host>) {
+    let _turn = host.away_turn.lock().await;
+    let running = host.away.lock().unwrap().is_some();
+    if !host.away_enabled() {
+        drop(host.away.lock().unwrap().take());
+    } else if !running {
+        start_away(host).await;
+    }
 }
 
 async fn start_away(host: &Arc<Host>) {
