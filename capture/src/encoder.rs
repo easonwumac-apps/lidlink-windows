@@ -35,9 +35,13 @@ pub(crate) struct Kind {
     pub hardware: bool,
 }
 
-/// Preference order; `LIDLINK_FORCE_H264` skips HEVC.
-pub(crate) fn candidates() -> Vec<Kind> {
+/// Preference order; `LIDLINK_FORCE_H264` skips HEVC. Frames in system memory only suit the software encoder.
+pub(crate) fn candidates(software_only: bool) -> Vec<Kind> {
     let mut list = Vec::new();
+    if software_only {
+        list.push(Kind { hevc: false, hardware: false });
+        return list;
+    }
     if std::env::var_os("LIDLINK_FORCE_H264").is_none() {
         list.push(Kind { hevc: true, hardware: true });
     }

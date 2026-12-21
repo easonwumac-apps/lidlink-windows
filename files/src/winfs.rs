@@ -157,7 +157,8 @@ pub fn free_space(folder: &Path) -> i64 {
     let mut free = 0u64;
     match unsafe { GetDiskFreeSpaceExW(PCWSTR(name.as_ptr()), Some(&mut free), None, None) } {
         Ok(()) => free.min(i64::MAX as u64) as i64,
-        Err(_) => i64::MAX,
+        // Unknown counts as full, so a check against it refuses rather than lets anything through.
+        Err(_) => 0,
     }
 }
 

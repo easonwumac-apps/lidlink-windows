@@ -35,33 +35,58 @@ impl Store {
         base.join("Lidlink").join("state.bin")
     }
 
-    /// The saved state, or a new one. A file that exists but can't be read is moved aside, never overwritten.
-    pub fn load(&self) -> State {
-        let Ok(sealed) = std::fs::read(&self.path) else { return State::default() };
-        match unprotect(&sealed).and_then(|plain| serde_json::from_slice::<State>(&plain).ok()) {
-            Some(state) => state,
+    /// The saved state, or a new one when there is none. A file that exists but can't be decoded is moved aside,
+    /// never overwritten; one that can't be read at all (held by a scanner or a backup at sign-in) is an error.
+    pub fn load(&self) -> Result<State, String> {
+        let mut tries = 0;
+        let sealed = loop {
+            match std::fs::read(&self.path) {
+                Ok(sealed) => break sealed,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(State::default()),
+                Err(e) if tries < 20 => {
+                    tries += 1;
+                    eprintln!("store: {e}, trying again");
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                Err(e) => return Err(format!("can't read {}: {e}", self.path.display())),
+            }
+        };
+        // DPAPI can refuse for a moment early in a sign-in; only a lasting refusal counts as unreadable.
+        let mut plain = unprotect(&sealed);
+        for _ in 0..10 {
+            if plain.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            plain = unprotect(&sealed);
+        }
+        match plain.and_then(|plain| serde_json::from_slice::<State>(&plain).ok()) {
+            Some(state) => Ok(state),
             None => {
                 let aside = self.path.with_extension(format!("unreadable-{}", std::process::id()));
-                let _ = std::fs::rename(&self.path, &aside);
+                std::fs::rename(&self.path, &aside).map_err(|e| format!("can't move aside unreadable {}: {e}", self.path.display()))?;
                 eprintln!("store: unreadable state moved to {}", aside.display());
-                State::default()
+                Ok(State::default())
             }
         }
     }
 
-    pub fn save(&self, state: &State) {
-        let Ok(plain) = serde_json::to_vec(state) else { return };
+    /// Whether it reached the disk.
+    pub fn save(&self, state: &State) -> bool {
+        let Ok(plain) = serde_json::to_vec(state) else { return false };
         let Some(sealed) = protect(&plain) else {
             eprintln!("store: DPAPI refused to seal");
-            return;
+            return false;
         };
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let temp = self.path.with_extension("tmp");
-        if std::fs::write(&temp, &sealed).is_ok() {
-            if let Err(e) = std::fs::rename(&temp, &self.path) {
+        match std::fs::write(&temp, &sealed).and_then(|()| std::fs::rename(&temp, &self.path)) {
+            Ok(()) => true,
+            Err(e) => {
                 eprintln!("store: save failed: {e}");
+                false
             }
         }
     }
@@ -104,11 +129,11 @@ mod tests {
         let mut state = State { host_id: "abcdefghjk".into(), ..Default::default() };
         state.devices.push(Pairing::new("abcdefghjk", "PC"));
         store.save(&state);
-        let back = store.load();
+        let back = store.load().unwrap();
         assert_eq!(back.host_id, "abcdefghjk");
         assert_eq!(back.devices, state.devices);
         std::fs::write(dir.join("state.bin"), b"garbage").unwrap();
-        assert!(store.load().host_id.is_empty());
+        assert!(store.load().unwrap().host_id.is_empty());
         assert!(!dir.join("state.bin").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

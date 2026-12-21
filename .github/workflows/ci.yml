@@ -88,7 +88,11 @@ jobs:
           name: lidlink-windows-setup
           path: dist
 
+      # One name in every release, so releases/latest/download/Lidlink-Setup.exe is always the newest installer.
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" dist/Lidlink-Setup-*.exe --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: |
+          mv dist/Lidlink-Setup-*.exe dist/Lidlink-Setup.exe
+          gh release create "$GITHUB_REF_NAME" dist/Lidlink-Setup.exe --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "Lidlink for Windows ${GITHUB_REF_NAME#v}"

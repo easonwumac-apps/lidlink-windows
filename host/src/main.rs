@@ -3,14 +3,25 @@
 
 mod autostart;
 mod bonjour;
+mod curtain;
 mod host;
 mod media;
+mod nearby;
+mod nearby_prompt;
 mod netif;
+mod power;
 mod server;
 mod session;
 mod store;
+mod thumbnails;
 mod tls;
 mod ui;
+mod ui_draw;
+mod ui_i18n;
+mod ui_img;
+mod ui_render;
+mod update;
+mod wake;
 
 use host::{Host, Options};
 use session::Session;
@@ -23,6 +34,18 @@ fn usage() -> ! {
 }
 
 fn main() {
+    // Design check: paints the window into a PNG and exits, before anything touches a running Lidlink.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(at) = args.iter().position(|a| a == "--render-ui") {
+        std::process::exit(ui_render::run(&args[at + 1..]));
+    }
+    // For review: the nearby-pairing question as a phone would raise it.
+    if let Some(at) = args.iter().position(|a| a == "--ask-owner") {
+        lidlink_capture::init_dpi_awareness();
+        let gone = std::sync::atomic::AtomicBool::new(false);
+        let allowed = nearby_prompt::ask_owner(args.get(at + 1).map_or("iPhone", |s| s), "123 456", &gone);
+        std::process::exit(if allowed { 0 } else { 1 });
+    }
     let mut options = Options { port: None, pair_url: None, dry_input: false, store: store::Store::default_path() };
     let mut show_ui = true;
     let mut background = false;
@@ -44,7 +67,13 @@ fn main() {
     }
     lidlink_capture::init_dpi_awareness();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("tokio runtime");
-    let host = Host::new(options);
+    let host = match Host::new(options) {
+        Ok(host) => host,
+        Err(e) => {
+            eprintln!("store: {e}; not starting, so the phones paired with this PC are kept");
+            return;
+        }
+    };
     runtime.spawn(run(host.clone()));
     if show_ui {
         let _guard = runtime.enter();
@@ -98,14 +127,37 @@ async fn run(host: Arc<Host>) {
         eprintln!("bonjour: not advertising");
     }
     tokio::spawn(server::serve(host.clone(), listener, context));
+    let mut nearby = None;
     if !host.options.loopback() {
         start_away(&host).await;
+        nearby = start_nearby(&host);
+        if !host.options.dry_input {
+            update::start(host.clone());
+        }
     }
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut ticks = 0u64;
     loop {
         ticker.tick().await;
         host.tick();
+        ticks += 1;
+        if nearby.is_none() && !host.options.loopback() && ticks % 30 == 0 {
+            nearby = start_nearby(&host);
+        }
     }
+}
+
+/// Phones nearby can add this PC without its code, once its owner allows them.
+fn start_nearby(host: &Arc<Host>) -> Option<nearby::Nearby> {
+    let weak = Arc::downgrade(host);
+    let grant: nearby::Grant = Arc::new(move |phone| weak.upgrade().and_then(|h| h.grant_nearby(phone)));
+    let ask: nearby::Ask = Arc::new(|phone, digits, gone| nearby_prompt::ask_owner(&phone, &digits, &gone));
+    let started = nearby::Nearby::start(host.id.clone(), host.name.clone(), ask, grant);
+    match &started {
+        Some(nearby) => eprintln!("nearby: listening on port {}", nearby.port()),
+        None => eprintln!("nearby: not advertising"),
+    }
+    started
 }
 
 async fn start_away(host: &Arc<Host>) {

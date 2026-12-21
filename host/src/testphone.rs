@@ -31,12 +31,23 @@ async fn main() {
     let mut port = 47999u16;
     let mut url = String::new();
     let mut seconds = 8u64;
+    // `--send 4:22:01`: at 4 s, frame 22 with payload 01 (hex; empty for none).
+    let mut sends: Vec<(f64, u8, Vec<u8>)> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--port" => port = args.next().unwrap().parse().unwrap(),
             "--pair-url" => url = args.next().unwrap(),
             "--seconds" => seconds = args.next().unwrap().parse().unwrap(),
+            "--send" => {
+                let spec = args.next().unwrap();
+                let mut parts = spec.splitn(3, ':');
+                let at: f64 = parts.next().unwrap().parse().unwrap();
+                let kind: u8 = parts.next().unwrap().parse().unwrap();
+                let hex = parts.next().unwrap_or("");
+                let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+                sends.push((at, kind, bytes));
+            }
             _ => panic!("unknown argument {a}"),
         }
     }
@@ -135,6 +146,14 @@ async fn main() {
         for display in keyframe_asks.lock().unwrap().drain(..) {
             send(frame::KEYFRAME, &display.to_be_bytes());
         }
+        sends.retain(|(at, kind, bytes)| {
+            if started.elapsed().as_secs_f64() < *at {
+                return true;
+            }
+            println!("sent frame {kind}: {} bytes", bytes.len());
+            send(*kind, bytes);
+            false
+        });
         if feedback_at.elapsed() > Duration::from_millis(250) {
             feedback_at = Instant::now();
             let feedback = MediaFeedback { received: 10, lost: 0, repaired: 0, frames: 2, dropped: 0, spread: 3.0 };

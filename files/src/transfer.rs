@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{sync_channel, SyncSender};
+#[cfg(test)]
 use std::sync::mpsc::{channel, Sender};
 
 use serde::{Deserialize, Serialize};
@@ -166,13 +168,14 @@ enum Message {
 
 /// Incoming files from the phone (FILE frames), written on a worker thread so the link's reader never waits on disk.
 pub struct FileReceiver {
-    queue: Sender<Message>,
+    queue: SyncSender<Message>,
 }
 
 impl FileReceiver {
     /// `on_saved` gets each completed file's final path.
     pub fn new(folder: PathBuf, on_saved: Box<dyn Fn(PathBuf) + Send + Sync>) -> FileReceiver {
-        let (queue, inbox) = channel();
+        // Bounded: the phone sends its next chunk without waiting, and a slow disk must slow the link, not fill memory.
+        let (queue, inbox) = sync_channel(32);
         std::thread::spawn(move || {
             let mut open: HashMap<TransferId, Incoming> = HashMap::new();
             for message in inbox {
@@ -190,7 +193,7 @@ impl FileReceiver {
         FileReceiver { queue }
     }
 
-    /// One FILE frame payload.
+    /// One FILE frame payload; waits while the disk is behind.
     pub fn handle(&self, payload: &[u8]) {
         if let Some((kind, id, body)) = FilePart::decode(payload) {
             let _ = self.queue.send(Message::Part(kind, id, body.to_vec()));
@@ -199,7 +202,11 @@ impl FileReceiver {
 
     /// The link dropped mid-file: partial files go.
     pub fn abort_all(&self) {
-        let _ = self.queue.send(Message::Abort);
+        // Called on the link's thread: behind a full queue it waits on a thread of its own.
+        if let Err(std::sync::mpsc::TrySendError::Full(message)) = self.queue.try_send(Message::Abort) {
+            let queue = self.queue.clone();
+            std::thread::spawn(move || queue.send(message));
+        }
     }
 
     #[cfg(test)]

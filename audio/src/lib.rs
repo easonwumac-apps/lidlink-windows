@@ -3,6 +3,7 @@
 mod capture;
 mod clipboard;
 mod convert;
+mod image;
 
 pub use capture::AudioCapture;
-pub use clipboard::Clipboard;
+pub use clipboard::{ClipChange, Clipboard, OFFER_FROM};

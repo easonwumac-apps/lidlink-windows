@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 lidlink-core = { path = "../core" }
+png = "0.18.1"
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Media_Audio",

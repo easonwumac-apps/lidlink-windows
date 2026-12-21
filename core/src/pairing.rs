@@ -101,11 +101,11 @@ impl Pairing {
 
     /// Whether a Hello's proof matches; Some(true) on the current key, Some(false) on the previous one.
     pub fn check_hello(&self, proof: &[u8]) -> Option<bool> {
-        if proof == self.hello_proof(&self.key) {
+        if proof_matches(proof, &self.hello_proof(&self.key)) {
             return Some(true);
         }
         match &self.previous {
-            Some(previous) if proof == self.hello_proof(previous) => Some(false),
+            Some(previous) if proof_matches(proof, &self.hello_proof(previous)) => Some(false),
             _ => None,
         }
     }
@@ -208,6 +208,11 @@ pub fn clean_name(text: &str) -> String {
 
 fn is_format(c: char) -> bool {
     matches!(c as u32, 0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF)
+}
+
+/// Compares in constant time, so the time taken says nothing about how much of a proof was right.
+pub fn proof_matches(proof: &[u8], expected: &[u8; 32]) -> bool {
+    proof.len() == 32 && proof.iter().zip(expected).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
 #[cfg(test)]

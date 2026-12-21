@@ -1,6 +1,12 @@
 //! Desktop duplication of one output and the GPU conversion to scaled NV12.
 
-use std::mem::ManuallyDrop;
+use std::{
+    mem::ManuallyDrop,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        OnceLock,
+    },
+};
 
 use windows::{
     core::Interface,
@@ -15,7 +21,11 @@ use windows::{
     },
 };
 
-use crate::monitors::{display_id, wide_to_string};
+use crate::{
+    cpu::Scaler,
+    encoder::log,
+    monitors::{display_id, wide_to_string},
+};
 
 pub(crate) enum Acquired {
     Updated,
@@ -34,6 +44,17 @@ pub(crate) struct Capture {
     duplication: IDXGIOutputDuplication,
     pub target: (u32, u32),
     latest: ID3D11Texture2D,
+    path: Path,
+    pub have_frame: bool,
+}
+
+enum Path {
+    Gpu(Video),
+    Cpu(Cpu),
+}
+
+/// The D3D11 video processor that scales and converts on the GPU.
+struct Video {
     video_device: ID3D11VideoDevice,
     video_context: ID3D11VideoContext,
     enumerator: ID3D11VideoProcessorEnumerator,
@@ -42,7 +63,12 @@ pub(crate) struct Capture {
     staging: Option<ID3D11Texture2D>,
     pool: Vec<ID3D11Texture2D>,
     next: usize,
-    pub have_frame: bool,
+}
+
+/// Reads the desktop image back and converts it with `Scaler`.
+struct Cpu {
+    staging: ID3D11Texture2D,
+    scaler: Scaler,
 }
 
 const POOL: usize = 12;
@@ -81,38 +107,24 @@ fn find_output(id: u32) -> Option<(IDXGIAdapter1, IDXGIOutput)> {
     None
 }
 
-impl Capture {
-    pub fn open(display: u32, max_width: u32, fps: u32) -> Result<Capture, String> {
-        let (adapter, output) = find_output(display).ok_or("display not found")?;
-        unsafe {
-            let luid = adapter.GetDesc1().map_err(|e| e.to_string())?.AdapterLuid;
-            let base: IDXGIAdapter = adapter.cast().map_err(|e| e.to_string())?;
-            let (mut device, mut context) = (None, None);
-            D3D11CreateDevice(
-                &base,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
+/// `LIDLINK_CPU_CONVERT=1` forces the CPU path.
+fn force_cpu() -> bool {
+    static FORCE: OnceLock<bool> = OnceLock::new();
+    *FORCE.get_or_init(|| std::env::var_os("LIDLINK_CPU_CONVERT").is_some())
+}
+
+fn create_device(adapter: &IDXGIAdapter, flags: D3D11_CREATE_DEVICE_FLAG, levels: &[D3D_FEATURE_LEVEL]) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
+    let (mut device, mut context) = (None, None);
+    unsafe {
+        D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), flags, Some(levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))
             .map_err(|e| format!("create device: {e}"))?;
-            let (device, context) = (device.ok_or("no device")?, context.ok_or("no context")?);
-            if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-                let _ = mt.SetMultithreadProtected(true);
-            }
+    }
+    Ok((device.ok_or("no device")?, context.ok_or("no context")?))
+}
 
-            let output1: IDXGIOutput1 = output.cast().map_err(|e| e.to_string())?;
-            let duplication = output1.DuplicateOutput(&device).map_err(|e| format!("duplicate output: {e}"))?;
-            let mode = duplication.GetDesc().ModeDesc;
-            let source = (mode.Width, mode.Height);
-            let target = target_size(source, max_width);
-
-            let latest = create_texture(&device, source, DXGI_FORMAT_B8G8R8A8_UNORM, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32)?;
-
+impl Video {
+    fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, latest: &ID3D11Texture2D, source: (u32, u32), target: (u32, u32), fps: u32) -> Result<Video, String> {
+        unsafe {
             let video_device: ID3D11VideoDevice = device.cast().map_err(|e| format!("video device: {e}"))?;
             let video_context: ID3D11VideoContext = context.cast().map_err(|e| format!("video context: {e}"))?;
             let rate = DXGI_RATIONAL { Numerator: fps.max(1), Denominator: 1 };
@@ -146,27 +158,100 @@ impl Capture {
             };
             let mut input = None;
             video_device
-                .CreateVideoProcessorInputView(&latest, &enumerator, &view_desc, Some(&mut input))
+                .CreateVideoProcessorInputView(latest, &enumerator, &view_desc, Some(&mut input))
                 .map_err(|e| format!("vp input view: {e}"))?;
-
-            Ok(Capture {
-                device,
-                luid,
-                context,
-                duplication,
-                target,
-                latest,
-                video_device,
-                video_context,
-                enumerator,
-                processor,
-                input: input.ok_or("vp input view")?,
-                staging: None,
-                pool: Vec::new(),
-                next: 0,
-                have_frame: false,
-            })
+            Ok(Video { video_device, video_context, enumerator, processor, input: input.ok_or("vp input view")?, staging: None, pool: Vec::new(), next: 0 })
         }
+    }
+}
+
+impl Capture {
+    pub fn open(display: u32, max_width: u32, fps: u32) -> Result<Capture, String> {
+        let (adapter, output) = find_output(display).ok_or("display not found")?;
+        unsafe {
+            let luid = adapter.GetDesc1().map_err(|e| e.to_string())?.AdapterLuid;
+            let base: IDXGIAdapter = adapter.cast().map_err(|e| e.to_string())?;
+            let cpu_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            let mut reason = String::from("LIDLINK_CPU_CONVERT set");
+            let mut created = None;
+            if !force_cpu() {
+                let video_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+                match create_device(&base, cpu_flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, &video_levels) {
+                    Ok(pair) => created = Some(pair),
+                    Err(e) => reason = e,
+                }
+            }
+            let (device, context) = match created {
+                Some(pair) => pair,
+                None => {
+                    let levels = [
+                        D3D_FEATURE_LEVEL_11_1,
+                        D3D_FEATURE_LEVEL_11_0,
+                        D3D_FEATURE_LEVEL_10_1,
+                        // Not 9_x: its textures stop at 2048 or 4096 pixels, smaller than many screens.
+                        D3D_FEATURE_LEVEL_10_0,
+                    ];
+                    create_device(&base, cpu_flags, &levels)?
+                }
+            };
+            if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+                let _ = mt.SetMultithreadProtected(true);
+            }
+
+            let output1: IDXGIOutput1 = output.cast().map_err(|e| e.to_string())?;
+            let duplication = output1.DuplicateOutput(&device).map_err(|e| format!("duplicate output: {e}"))?;
+            let mode = duplication.GetDesc().ModeDesc;
+            let source = (mode.Width, mode.Height);
+            let target = target_size(source, max_width);
+
+            let video = if force_cpu() {
+                None
+            } else {
+                let latest = create_texture(&device, source, DXGI_FORMAT_B8G8R8A8_UNORM, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32);
+                match latest.and_then(|latest| Video::new(&device, &context, &latest, source, target, fps).map(|video| (latest, video))) {
+                    Ok(pair) => Some(pair),
+                    Err(e) => {
+                        reason = e;
+                        None
+                    }
+                }
+            };
+            let (latest, path) = match video {
+                Some((latest, video)) => (latest, Path::Gpu(video)),
+                None => {
+                    let latest = create_texture(&device, source, DXGI_FORMAT_B8G8R8A8_UNORM, 0)?;
+                    let desc = D3D11_TEXTURE2D_DESC {
+                        Width: source.0,
+                        Height: source.1,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        MiscFlags: 0,
+                    };
+                    let mut staging = None;
+                    device.CreateTexture2D(&desc, None, Some(&mut staging)).map_err(|e| format!("staging: {e}"))?;
+                    let cpu = Cpu { staging: staging.ok_or("staging")?, scaler: Scaler::new(source, target) };
+                    (latest, Path::Cpu(cpu))
+                }
+            };
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            if !LOGGED.swap(true, Relaxed) {
+                match &path {
+                    Path::Gpu(_) => log("video path: GPU video processor"),
+                    Path::Cpu(_) => log(format!("video path: CPU scale and convert ({reason})")),
+                }
+            }
+
+            Ok(Capture { device, luid, context, duplication, target, latest, path, have_frame: false })
+        }
+    }
+
+    pub fn cpu_convert(&self) -> bool {
+        matches!(self.path, Path::Cpu(_))
     }
 
     /// Waits up to `timeout_ms` for a new desktop image and keeps it as the latest one.
@@ -195,22 +280,37 @@ impl Capture {
         }
     }
 
+    /// The next frame as an encoder input sample.
+    pub fn sample(&mut self, texture_input: bool) -> Result<IMFSample, String> {
+        if self.cpu_convert() {
+            return self.cpu_sample();
+        }
+        let texture = self.convert()?;
+        if texture_input {
+            self.texture_sample(&texture)
+        } else {
+            self.memory_sample(&texture)
+        }
+    }
+
     /// Scales and converts the latest desktop image into a new NV12 texture.
-    pub fn convert(&mut self) -> Result<ID3D11Texture2D, String> {
+    fn convert(&mut self) -> Result<ID3D11Texture2D, String> {
+        let Path::Gpu(video) = &mut self.path else { return Err("no video processor".into()) };
         unsafe {
-            if self.pool.len() < POOL {
+            if video.pool.len() < POOL {
                 let t = create_texture(&self.device, self.target, DXGI_FORMAT_NV12, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32)?;
-                self.pool.push(t);
+                video.pool.push(t);
             }
-            let nv12 = self.pool[self.next % self.pool.len()].clone();
-            self.next += 1;
+            let nv12 = video.pool[video.next % video.pool.len()].clone();
+            video.next += 1;
             let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 } },
             };
             let mut view = None;
-            self.video_device
-                .CreateVideoProcessorOutputView(&nv12, &self.enumerator, &desc, Some(&mut view))
+            video
+                .video_device
+                .CreateVideoProcessorOutputView(&nv12, &video.enumerator, &desc, Some(&mut view))
                 .map_err(|e| format!("vp output view: {e}"))?;
             let stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
@@ -219,14 +319,14 @@ impl Capture {
                 PastFrames: 0,
                 FutureFrames: 0,
                 ppPastSurfaces: std::ptr::null_mut(),
-                pInputSurface: ManuallyDrop::new(Some(self.input.clone())),
+                pInputSurface: ManuallyDrop::new(Some(video.input.clone())),
                 ppFutureSurfaces: std::ptr::null_mut(),
                 ppPastSurfacesRight: std::ptr::null_mut(),
                 pInputSurfaceRight: ManuallyDrop::new(None),
                 ppFutureSurfacesRight: std::ptr::null_mut(),
             };
             let streams = [stream];
-            let blt = self.video_context.VideoProcessorBlt(&self.processor, &view.ok_or("vp output view")?, 0, &streams);
+            let blt = video.video_context.VideoProcessorBlt(&video.processor, &view.ok_or("vp output view")?, 0, &streams);
             let [stream] = streams;
             drop(ManuallyDrop::into_inner(stream.pInputSurface));
             blt.map_err(|e| format!("vp blt: {e}"))?;
@@ -235,7 +335,7 @@ impl Capture {
         }
     }
 
-    pub fn texture_sample(&self, texture: &ID3D11Texture2D) -> Result<IMFSample, String> {
+    fn texture_sample(&self, texture: &ID3D11Texture2D) -> Result<IMFSample, String> {
         unsafe {
             let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false).map_err(|e| format!("surface buffer: {e}"))?;
             let sample = MFCreateSample().map_err(|e| e.to_string())?;
@@ -245,10 +345,11 @@ impl Capture {
     }
 
     /// NV12 pixels in system memory, for encoders that cannot take textures.
-    pub fn memory_sample(&mut self, texture: &ID3D11Texture2D) -> Result<IMFSample, String> {
+    fn memory_sample(&mut self, texture: &ID3D11Texture2D) -> Result<IMFSample, String> {
+        let Path::Gpu(video) = &mut self.path else { return Err("no video processor".into()) };
         let (w, h) = (self.target.0 as usize, self.target.1 as usize);
         unsafe {
-            if self.staging.is_none() {
+            if video.staging.is_none() {
                 let desc = D3D11_TEXTURE2D_DESC {
                     Width: w as u32,
                     Height: h as u32,
@@ -263,17 +364,13 @@ impl Capture {
                 };
                 let mut t = None;
                 self.device.CreateTexture2D(&desc, None, Some(&mut t)).map_err(|e| format!("staging: {e}"))?;
-                self.staging = t;
+                video.staging = t;
             }
-            let staging = self.staging.as_ref().unwrap();
+            let staging = video.staging.as_ref().unwrap();
             self.context.CopyResource(staging, texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("map: {e}"))?;
-            let size = w * h * 3 / 2;
-            let buffer = MFCreateMemoryBuffer(size as u32).map_err(|e| e.to_string())?;
-            let mut out = std::ptr::null_mut();
-            let locked = buffer.Lock(&mut out, None, None);
-            if locked.is_ok() {
+            let sample = memory_buffer_sample(w * h * 3 / 2, |out| {
                 let src = mapped.pData as *const u8;
                 let pitch = mapped.RowPitch as usize;
                 for row in 0..h {
@@ -283,15 +380,43 @@ impl Capture {
                 for row in 0..h / 2 {
                     std::ptr::copy_nonoverlapping(src.add((h + row) * pitch), out.add(w * h + row * w), w);
                 }
-                let _ = buffer.Unlock();
-            }
+            });
             self.context.Unmap(staging, 0);
-            locked.map_err(|e| e.to_string())?;
-            buffer.SetCurrentLength(size as u32).map_err(|e| e.to_string())?;
-            let sample = MFCreateSample().map_err(|e| e.to_string())?;
-            sample.AddBuffer(&buffer).map_err(|e| e.to_string())?;
-            Ok(sample)
+            sample
         }
+    }
+
+    /// Reads the latest desktop image back and scales and converts it on the CPU.
+    fn cpu_sample(&mut self) -> Result<IMFSample, String> {
+        let Path::Cpu(cpu) = &mut self.path else { return Err("no CPU converter".into()) };
+        let (w, h) = (self.target.0 as usize, self.target.1 as usize);
+        unsafe {
+            self.context.CopyResource(&cpu.staging, &self.latest);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(&cpu.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("map: {e}"))?;
+            let pitch = mapped.RowPitch as usize;
+            let source = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * (cpu.scaler.source_height() - 1) + cpu.scaler.source_width() * 4);
+            let sample = memory_buffer_sample(w * h * 3 / 2, |out| {
+                cpu.scaler.convert(source, pitch, std::slice::from_raw_parts_mut(out, w * h * 3 / 2));
+            });
+            self.context.Unmap(&cpu.staging, 0);
+            sample
+        }
+    }
+}
+
+/// A sample whose buffer of `size` bytes is filled by `fill`.
+fn memory_buffer_sample(size: usize, fill: impl FnOnce(*mut u8)) -> Result<IMFSample, String> {
+    unsafe {
+        let buffer = MFCreateMemoryBuffer(size as u32).map_err(|e| e.to_string())?;
+        let mut out = std::ptr::null_mut();
+        buffer.Lock(&mut out, None, None).map_err(|e| e.to_string())?;
+        fill(out);
+        let _ = buffer.Unlock();
+        buffer.SetCurrentLength(size as u32).map_err(|e| e.to_string())?;
+        let sample = MFCreateSample().map_err(|e| e.to_string())?;
+        sample.AddBuffer(&buffer).map_err(|e| e.to_string())?;
+        Ok(sample)
     }
 }
 

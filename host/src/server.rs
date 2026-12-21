@@ -7,7 +7,7 @@ use openssl::ssl::{Ssl, SslContext};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -45,14 +45,19 @@ pub async fn serve(host: Arc<Host>, listener: TcpListener, context: SslContext) 
         host.port.store(address.port(), Ordering::Relaxed);
         eprintln!("listening on {address}");
     }
+    // Anyone who can reach the port can open connections before proving anything: their number is bounded.
+    let handshakes = Arc::new(tokio::sync::Semaphore::new(32));
+    let failures = Arc::new(AtomicU64::new(0));
     loop {
         let Ok((tcp, remote)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         };
+        let Ok(permit) = handshakes.clone().try_acquire_owned() else { continue };
         let _ = tcp.set_nodelay(true);
         let host = host.clone();
         let context = context.clone();
+        let failures = failures.clone();
         tokio::spawn(async move {
             let local = tcp.local_addr().ok();
             let Ok(ssl) = Ssl::new(&context) else { return };
@@ -60,11 +65,15 @@ pub async fn serve(host: Arc<Host>, listener: TcpListener, context: SslContext) 
             match tokio::time::timeout(Duration::from_secs(10), Pin::new(&mut stream).accept()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
-                    eprintln!("tls from {remote}: {e}");
+                    let n = failures.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n <= 20 || n % 1000 == 0 {
+                        eprintln!("tls from {remote}: {e} ({n} failed so far)");
+                    }
                     return;
                 }
                 Err(_) => return,
             }
+            drop(permit);
             let (reader, writer) = tokio::io::split(stream);
             Session::run(host, reader, writer, false, Some(unmap(remote)), local.map(unmap)).await;
         });

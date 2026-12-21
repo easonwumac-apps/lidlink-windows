@@ -229,9 +229,10 @@ impl Session {
         ctl.config_changed.store(false, Release);
         let capture = Capture::open(ctl.display, config.0, config.1)?;
         let params = Params { width: capture.target.0, height: capture.target.1, fps: config.1, bitrate: ctl.bitrate.load(Acquire) };
-        let want_texture = ctl.texture_ok.load(Acquire);
+        let software_only = capture.cpu_convert();
+        let want_texture = ctl.texture_ok.load(Acquire) && !software_only;
         let mut errors = Vec::new();
-        for kind in candidates() {
+        for kind in candidates(software_only) {
             match Encoder::open(kind, &params, &capture.device, capture.luid, want_texture, ctl.link.clone(), ctl.counters.clone(), ctl.sink.clone()) {
                 Ok(encoder) => {
                     log(format!("using {} ({:?}) {}x{}", encoder.name, encoder.kind, params.width, params.height));
@@ -320,8 +321,7 @@ impl Session {
     }
 
     fn submit(&mut self, ctl: &Ctl, captured: Instant) -> Result<(), String> {
-        let texture = self.capture.convert()?;
-        let sample = if self.encoder.texture_input { self.capture.texture_sample(&texture)? } else { self.capture.memory_sample(&texture)? };
+        let sample = self.capture.sample(self.encoder.texture_input)?;
         let micros = (ctl.start.elapsed().as_micros() as i64).max(self.last_time + 1);
         self.last_time = micros;
         let time = micros * 10;

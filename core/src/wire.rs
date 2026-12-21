@@ -32,9 +32,15 @@ pub mod frame {
     pub const CURTAIN: u8 = 22;
     pub const WAKE: u8 = 23;
     pub const SCREENSHOT: u8 = 24;
+    pub const PAIR_COMMIT: u8 = 25;
+    pub const PAIR_OFFER: u8 = 26;
+    pub const PAIR_REVEAL: u8 = 27;
+    pub const PAIR_GRANT: u8 = 28;
     pub const POWER: u8 = 29;
+    pub const TEXT_FOCUS: u8 = 32;
     pub const FILES: u8 = 33;
     pub const FILES_REPLY: u8 = 34;
+    pub const COPIED_OFFER: u8 = 40;
     pub const CLIP_KINDS: u8 = 41;
     pub const REKEY: u8 = 42;
 }

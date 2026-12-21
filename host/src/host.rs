@@ -36,8 +36,25 @@ pub struct UiState {
     pub name: String,
     pub pair_url: String,
     pub expires_in: u64,
-    /// (device slot, phone name, online)
-    pub devices: Vec<(String, String, bool)>,
+    pub devices: Vec<UiDevice>,
+    /// A newer release, once the update check has found one.
+    pub update: Option<UiUpdate>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UiUpdate {
+    pub version: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UiDevice {
+    pub slot: String,
+    pub name: String,
+    pub online: bool,
+    /// Seconds since 2001, as in `Pairing::added`.
+    pub added: f64,
+    pub tablet: bool,
 }
 
 struct Codes {
@@ -58,7 +75,11 @@ pub struct Host {
     pub port: AtomicU16,
     injector: Mutex<Option<lidlink_input::Injector>>,
     cursor: Mutex<Option<lidlink_input::CursorWatch>>,
-    clipboard: Mutex<Option<lidlink_audio::Clipboard>>,
+    clipboard: Mutex<Option<Arc<lidlink_audio::Clipboard>>>,
+    text_focus: Mutex<Option<lidlink_input::TextFocus>>,
+    thumbnails: Mutex<Option<crate::thumbnails::Thumbnails>>,
+    awake: crate::power::KeepAwake,
+    curtain: Mutex<crate::curtain::Curtain>,
     pub files: Arc<lidlink_files::FileService>,
     pub received: lidlink_files::FileReceiver,
     pub away: Mutex<Option<lidlink_away::Away>>,
@@ -70,9 +91,9 @@ pub fn computer_name() -> String {
 }
 
 impl Host {
-    pub fn new(options: Options) -> Arc<Host> {
+    pub fn new(options: Options) -> Result<Arc<Host>, String> {
         let store = Store::new(options.store.clone());
-        let mut state = store.load();
+        let mut state = store.load()?;
         if state.host_id.len() != 10 {
             state.host_id = pairing::code(10);
             store.save(&state);
@@ -104,6 +125,10 @@ impl Host {
             injector: Mutex::new(injector),
             cursor: Mutex::new(None),
             clipboard: Mutex::new(None),
+            text_focus: Mutex::new(None),
+            thumbnails: Mutex::new(None),
+            awake: crate::power::KeepAwake::new(),
+            curtain: Mutex::new(crate::curtain::Curtain::new()),
             files: Arc::new(lidlink_files::FileService::new()),
             received,
             away: Mutex::new(None),
@@ -112,14 +137,21 @@ impl Host {
         host.keys_changed();
         if !host.options.dry_input {
             let weak = Arc::downgrade(&host);
-            let clipboard = lidlink_audio::Clipboard::start(Box::new(move |text| {
+            let clipboard = lidlink_audio::Clipboard::start(Box::new(move |change| {
                 if let Some(host) = weak.upgrade() {
-                    host.broadcast_if(frame::CLIPBOARD, text.as_bytes(), |s| s.clip_kinds() & clip_kinds::TEXT != 0);
+                    host.clipboard_changed(change);
                 }
             }));
-            *host.clipboard.lock().unwrap() = Some(clipboard);
+            *host.clipboard.lock().unwrap() = Some(Arc::new(clipboard));
+            let weak = Arc::downgrade(&host);
+            let focus = lidlink_input::TextFocus::start(Box::new(move |typing| {
+                if let Some(host) = weak.upgrade() {
+                    host.broadcast_if(frame::TEXT_FOCUS, &[typing as u8], |_| true);
+                }
+            }));
+            *host.text_focus.lock().unwrap() = Some(focus);
         }
-        host
+        Ok(host)
     }
 
     pub fn next_session_id(&self) -> u64 {
@@ -165,6 +197,7 @@ impl Host {
 
     /// Before quitting: the router's port mapping is given back and held keys are let go.
     pub fn shutdown(&self) {
+        self.curtain.lock().unwrap().set(false);
         drop(self.away.lock().unwrap().take());
         if let Some(injector) = self.injector.lock().unwrap().as_mut() {
             injector.release_all();
@@ -224,6 +257,38 @@ impl Host {
         }
     }
 
+    /// A phone nearby that its owner allowed: a device of its own, and the link it pairs with.
+    pub fn grant_nearby(&self, phone_name: &str) -> Option<String> {
+        let online: Vec<String> = self.sessions.lock().unwrap().values().filter_map(|s| s.device_slot()).collect();
+        let pairing = Pairing::new(&self.id, &self.name);
+        {
+            let mut state = self.state.lock().unwrap();
+            let mut added = pairing.clone();
+            added.device_name = Some(phone_name.to_string());
+            added.added = lidlink_core::swift_now();
+            // The same phone paired again (it forgot this PC): its old, unused row and key go.
+            let before = state.devices.clone();
+            state.devices.retain(|d| d.device_name.as_deref() != Some(phone_name) || online.contains(&d.device));
+            state.devices.push(added);
+            // A phone given a link this PC forgets on restart could never connect.
+            if !self.store.save(&state) {
+                state.devices = before;
+                return None;
+            }
+        }
+        self.keys_changed();
+        Some(pairing.url(self.tailnet().as_deref(), self.fingerprint().as_ref().map(|f| &f[..])))
+    }
+
+    /// The screen stays awake while a phone watches it, and wakes when one starts.
+    pub fn watching_changed(&self) {
+        let watching = self.sessions.lock().unwrap().values().any(|s| s.device_slot().is_some() && s.watching());
+        if watching && !self.awake.is_held() {
+            crate::power::wake_display();
+        }
+        self.awake.hold(watching);
+    }
+
     pub fn new_code(&self) {
         {
             let mut codes = self.codes.lock().unwrap();
@@ -244,11 +309,23 @@ impl Host {
             .unwrap()
             .devices
             .iter()
-            .map(|d| (d.device.clone(), d.device_name.clone().unwrap_or_else(|| d.device.clone()), online.contains(&d.device)))
+            .map(|d| {
+                let name = d.device_name.clone().unwrap_or_else(|| d.device.clone());
+                UiDevice { slot: d.device.clone(), online: online.contains(&d.device), added: d.added, tablet: name.starts_with("iPad"), name }
+            })
             .collect();
         let expires_in = self.codes.lock().unwrap().until.saturating_duration_since(Instant::now()).as_secs();
-        let state = UiState { name: self.name.clone(), pair_url: self.pair_url(), expires_in, devices };
-        self.ui.send_replace(state);
+        let pair_url = self.pair_url();
+        self.ui.send_modify(|ui| {
+            ui.name = self.name.clone();
+            ui.pair_url = pair_url;
+            ui.expires_in = expires_in;
+            ui.devices = devices;
+        });
+    }
+
+    pub fn set_update(&self, version: String, url: String) {
+        self.ui.send_modify(|ui| ui.update = Some(UiUpdate { version, url }));
     }
 
     pub fn info(&self) -> HostInfo {
@@ -260,7 +337,7 @@ impl Host {
             can_control: true,
             build: BUILD,
             tailnet: self.tailnet(),
-            wake: None,
+            wake: crate::wake::own(),
             rekey: Some(true),
         }
     }
@@ -274,6 +351,7 @@ impl Host {
 
     /// A phone linked: a known one gets its name updated; the code on screen becomes a device and is replaced.
     pub fn paired(&self, device: &Pairing, phone_name: &str, confirmed_new_key: bool) {
+        let online: Vec<String> = self.sessions.lock().unwrap().values().filter_map(|s| s.device_slot()).collect();
         let used_code = {
             let mut state = self.state.lock().unwrap();
             let used_code = if let Some(known) = state.devices.iter_mut().find(|d| d.device == device.device) {
@@ -286,7 +364,8 @@ impl Host {
                 let mut added = device.clone();
                 added.device_name = Some(phone_name.to_string());
                 added.added = lidlink_core::swift_now();
-                state.devices.retain(|d| d.device_name.as_deref() != Some(phone_name));
+                // The same phone paired again (it forgot this PC): its old, unused row and key go.
+                state.devices.retain(|d| d.device_name.as_deref() != Some(phone_name) || online.contains(&d.device));
                 state.devices.push(added);
                 true
             };
@@ -304,8 +383,12 @@ impl Host {
         let mut state = self.state.lock().unwrap();
         let index = state.devices.iter().position(|d| d.device == device)?;
         let next = state.devices[index].rekeyed(key, generation, from)?;
-        state.devices[index] = next.clone();
-        self.store.save(&state);
+        let before = std::mem::replace(&mut state.devices[index], next.clone());
+        // A new key the phone is told about but this PC forgets on restart would lock the phone out.
+        if !self.store.save(&state) {
+            state.devices[index] = before;
+            return None;
+        }
         drop(state);
         self.keys_changed();
         Some(next)
@@ -364,10 +447,60 @@ impl Host {
         self.online_changed();
     }
 
+    /// A phone just linked: pictures of the screens for its home tiles, now and then every minute.
+    pub fn linked(self: &Arc<Self>) {
+        let mut thumbnails = self.thumbnails.lock().unwrap();
+        match thumbnails.as_ref() {
+            Some(running) => running.send_now(),
+            None => {
+                let weak = Arc::downgrade(self);
+                *thumbnails = Some(crate::thumbnails::Thumbnails::start(Box::new(move |display, jpeg| {
+                    if let Some(host) = weak.upgrade() {
+                        host.broadcast_if(frame::THUMBNAIL, &crate::thumbnails::packet(display, &jpeg), |_| true);
+                    }
+                })));
+            }
+        }
+    }
+
+    /// Dark while any linked phone asks for it.
+    pub fn update_curtain(&self) {
+        let curtain = self.curtain.lock().unwrap();
+        let on = self.sessions.lock().unwrap().values().any(|s| s.wants_curtain() && s.device_slot().is_some());
+        // A scripted run on someone's own PC does not black out their screens.
+        if on && self.options.dry_input {
+            eprintln!("curtain: would go up");
+            return;
+        }
+        if !curtain.set(on) {
+            eprintln!("curtain: could not go up; trying once more");
+            if !curtain.set(on) {
+                eprintln!("curtain: not up");
+            }
+        }
+        drop(curtain);
+        self.refresh_ui();
+    }
+
+    pub fn curtain_up(&self) -> bool {
+        self.curtain.lock().unwrap().is_up()
+    }
+
+    /// From this PC: lifted for good, not until the next phone comes or goes.
+    pub fn lift_curtain(&self) {
+        for s in self.sessions.lock().unwrap().values() {
+            s.clear_curtain();
+        }
+        self.update_curtain();
+    }
+
     /// Something changed about who is linked: the pointer watch runs only while a phone is, held keys are let go.
     pub fn online_changed(self: &Arc<Self>) {
         let any = self.sessions.lock().unwrap().values().any(|s| s.device_slot().is_some());
+        self.update_curtain();
+        self.watching_changed();
         if !any {
+            drop(self.thumbnails.lock().unwrap().take());
             self.received.abort_all();
             if let Some(injector) = self.injector.lock().unwrap().as_mut() {
                 injector.release_all();
@@ -408,11 +541,52 @@ impl Host {
         }
     }
 
+    fn clipboard_changed(&self, change: lidlink_audio::ClipChange) {
+        use lidlink_audio::ClipChange;
+        match change {
+            ClipChange::Text(text) => self.broadcast_if(frame::CLIPBOARD, text.as_bytes(), |s| s.clip_kinds() & clip_kinds::TEXT != 0),
+            ClipChange::Image(png) => self.broadcast_if(frame::CLIPBOARD_IMAGE, &png, |s| s.clip_kinds() & clip_kinds::IMAGES != 0),
+            ClipChange::Files { small, large } => {
+                // Only what the phone could browse to anyway: no hidden files or paths outside the shared folders.
+                let small: Vec<_> = small.into_iter().filter(|p| self.files.offer(p).is_some()).collect();
+                if !small.is_empty() {
+                    let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+                    for s in sessions.iter().filter(|s| {
+                        s.device_slot().is_some() && !s.files_app() && s.streaming() && s.clip_kinds() & clip_kinds::FILES != 0
+                    }) {
+                        for path in &small {
+                            s.send_file(path.clone());
+                        }
+                    }
+                }
+                let large: Vec<_> = large.iter().filter_map(|p| self.files.offer(p)).collect();
+                if !large.is_empty() {
+                    if let Ok(json) = serde_json::to_vec(&large) {
+                        self.broadcast_if(frame::COPIED_OFFER, &json, |s| s.clip_kinds() & clip_kinds::FILES != 0);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn set_clipboard_image(&self, png: &[u8]) {
+        // Not under the lock: a large picture takes a while to convert, and text keeps flowing meanwhile.
+        let clipboard = self.clipboard.lock().unwrap().clone();
+        match clipboard {
+            Some(clipboard) => clipboard.set_image(png),
+            None => eprintln!("clipboard: {} byte picture from the phone", png.len()),
+        }
+    }
+
     pub fn set_clipboard(&self, text: &str) {
         match self.clipboard.lock().unwrap().as_ref() {
             Some(clipboard) => clipboard.set(text),
             None => eprintln!("clipboard: {} bytes from the phone", text.len()),
         }
+    }
+
+    pub fn text_focused(&self) -> bool {
+        self.text_focus.lock().unwrap().as_ref().is_some_and(|f| f.current())
     }
 
     pub fn current_clipboard(&self) -> Option<String> {
@@ -421,6 +595,20 @@ impl Host {
 
     pub fn broadcast(&self, kind: u8, payload: &[u8]) {
         self.broadcast_if(kind, payload, |_| true);
+    }
+
+    /// The file chooser on this PC; what is picked goes to every connected phone.
+    pub fn pick_and_send(self: &Arc<Self>) {
+        let host = self.clone();
+        std::thread::spawn(move || {
+            let paths = lidlink_files::pick_files();
+            let sessions: Vec<Arc<Session>> = host.sessions.lock().unwrap().values().filter(|s| s.device_slot().is_some()).cloned().collect();
+            for session in sessions {
+                for path in &paths {
+                    session.send_file(path.clone());
+                }
+            }
+        });
     }
 
     pub fn broadcast_if(&self, kind: u8, payload: &[u8], wants: impl Fn(&Session) -> bool) {

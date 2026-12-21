@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::AbortHandle;
 
-use lidlink_core::pairing::Pairing;
+use lidlink_core::pairing::{proof_matches, Pairing};
 use lidlink_core::wire::AwayAddress;
 
 pub use identity::Identity;
@@ -94,10 +94,6 @@ enum Verdict {
     /// Not known, but signed with this pairing's key.
     Vouched(String),
     Rejected,
-}
-
-fn proof_matches(proof: &[u8], expected: &[u8; 32]) -> bool {
-    proof.len() == 32 && proof.iter().zip(expected).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
 /// A call is let in for a trusted fingerprint, or when it comes with `Pairing.proof` of its own fingerprint under the

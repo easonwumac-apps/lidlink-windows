@@ -167,6 +167,10 @@ impl FileService {
         let folder = file.parent().ok_or(Failure::Denied)?;
         let name = file.file_name().ok_or(Failure::Denied)?.to_string_lossy();
         let part = folder.join(format!(".{name}.lidlink-part"));
+        // Each part follows the last: an offset past the end would make a huge sparse file the space check never saw.
+        if req.offset > 0 && fs::metadata(&part).map_or(true, |m| req.offset as u64 > m.len()) {
+            return Err(Failure::Failed);
+        }
         if bytes.len() as i64 >= winfs::free_space(folder).saturating_sub(SPARE) {
             let _ = fs::remove_file(&part);
             return Err(Failure::Failed);
@@ -301,7 +305,12 @@ impl FileService {
     /// opens what it points to.
     fn reachable(&self, path: &Path) -> bool {
         let named = winfs::strip_verbatim(path);
-        self.allowed(&named) && fs::canonicalize(&named).map_or(true, |real| self.allowed(&winfs::strip_verbatim(&real)))
+        let real = match fs::canonicalize(&named) {
+            Ok(real) => Some(real),
+            // Not there yet (a file or folder about to be made): where its folder really is, plus its name.
+            Err(_) => named.parent().zip(named.file_name()).and_then(|(dir, name)| fs::canonicalize(dir).ok().map(|d| d.join(name))),
+        };
+        self.allowed(&named) && real.is_some_and(|real| self.allowed(&winfs::strip_verbatim(&real)))
     }
 
     /// Below a root, with no dot names, hidden or system files on the way (the root itself is always fine).

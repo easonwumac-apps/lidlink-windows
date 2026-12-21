@@ -57,6 +57,8 @@ pub struct Session {
     streams: Mutex<HashMap<u32, lidlink_capture::VideoStream>>,
     restarts: Mutex<HashMap<u32, u32>>,
     sound: Mutex<Option<lidlink_audio::AudioCapture>>,
+    curtain: AtomicBool,
+    shooting: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -89,6 +91,8 @@ impl Session {
             streams: Mutex::new(HashMap::new()),
             restarts: Mutex::new(HashMap::new()),
             sound: Mutex::new(None),
+            curtain: AtomicBool::new(false),
+            shooting: Arc::new(AtomicBool::new(false)),
         });
         host.add_session(session.clone());
         eprintln!("session {}: open from {remote:?} away={away}", session.id);
@@ -120,6 +124,23 @@ impl Session {
 
     pub fn device_slot(&self) -> Option<String> {
         self.device.lock().unwrap().as_ref().map(|d| d.device.clone())
+    }
+
+    pub fn wants_curtain(&self) -> bool {
+        self.curtain.load(Ordering::Relaxed)
+    }
+
+    pub fn clear_curtain(&self) {
+        self.curtain.store(false, Ordering::Relaxed);
+    }
+
+    /// Asked for at least one display, whether or not its capture runs yet.
+    pub fn watching(&self) -> bool {
+        self.watch.lock().unwrap().as_ref().is_some_and(|w| !w.displays.is_empty())
+    }
+
+    pub fn streaming(&self) -> bool {
+        !self.streams.lock().unwrap().is_empty()
     }
 
     pub fn files_app(&self) -> bool {
@@ -190,6 +211,7 @@ impl Session {
             frame::WATCH => {
                 if let Ok(watch) = serde_json::from_slice::<Watch>(&data) {
                     self.apply(watch);
+                    host.watching_changed();
                 }
             }
             frame::INPUT => {
@@ -211,6 +233,11 @@ impl Session {
                     }
                 }
             }
+            frame::CLIPBOARD_IMAGE => {
+                // Decoding a large picture takes a while: not on the link's thread.
+                let host = host.clone();
+                std::thread::spawn(move || host.set_clipboard_image(&data));
+            }
             frame::CLIP_KINDS => {
                 if let Some(&kinds) = data.first() {
                     self.clip_kinds.store(kinds, Ordering::Relaxed);
@@ -224,6 +251,39 @@ impl Session {
                 }
             }
             frame::PING => self.send(frame::PING, &data[..data.len().min(8)]),
+            frame::POWER => {
+                if let Some(&action) = data.first() {
+                    if host.options.dry_input {
+                        eprintln!("power: would do {action}");
+                    } else {
+                        std::thread::spawn(move || crate::power::act(action));
+                    }
+                }
+            }
+            frame::WAKE => {
+                std::thread::spawn(move || {
+                    crate::wake::handle(&data);
+                });
+            }
+            frame::CURTAIN => {
+                self.curtain.store(data.first() == Some(&1), Ordering::Relaxed);
+                host.update_curtain();
+            }
+            frame::SCREENSHOT => {
+                let mut reader = wire::Reader::new(&data);
+                if let (Some(display), Some(width)) = (reader.u32(), reader.u32()) {
+                    // One at a time: each is a full-screen grab.
+                    if !self.shooting.swap(true, Ordering::AcqRel) {
+                        let session = self.clone();
+                        std::thread::spawn(move || {
+                            if let Some(reply) = crate::thumbnails::screenshot(display, width) {
+                                session.send(frame::SCREENSHOT, &reply);
+                            }
+                            session.shooting.store(false, Ordering::Release);
+                        });
+                    }
+                }
+            }
             frame::FEEDBACK => {
                 if let Ok(feedback) = serde_json::from_slice::<MediaFeedback>(&data) {
                     self.adapt(feedback);
@@ -249,7 +309,7 @@ impl Session {
                     self.send_json(frame::REKEY, &Rekey { key: None, generation });
                 }
             }
-            frame::FILE => host.received.handle(&data),
+            frame::FILE => tokio::task::block_in_place(|| host.received.handle(&data)),
             frame::FILES => {
                 let (files, this) = (host.files.clone(), self.clone());
                 tokio::task::spawn_blocking(move || {
@@ -297,6 +357,10 @@ impl Session {
         if let Some(text) = host.current_clipboard() {
             self.send(frame::CLIPBOARD, text.as_bytes());
         }
+        if host.text_focused() {
+            self.send(frame::TEXT_FOCUS, &[1]);
+        }
+        host.linked();
         host.online_changed();
     }
 
@@ -354,13 +418,16 @@ impl Session {
                 self.restarts.lock().unwrap().remove(&display);
             }
             Err(e) => {
-                eprintln!("session {}: capture {display}: {e}", self.id);
+                if self.restarts.lock().unwrap().get(&display).copied().unwrap_or(0) <= 3 {
+                    eprintln!("session {}: capture {display}: {e}", self.id);
+                }
                 self.retry(display);
             }
         }
     }
 
-    /// A display's capture stopped or never started: a few tries, then fresh info tells the phone what is there.
+    /// A display's capture stopped or never started: a few quick tries, then fresh info tells the phone what is
+    /// there and tries go on slowly, since a lock screen or an elevation prompt holds capture for as long as it shows.
     fn retry(&self, display: u32) {
         let count = {
             let mut restarts = self.restarts.lock().unwrap();
@@ -368,15 +435,15 @@ impl Session {
             *count += 1;
             *count
         };
-        if count > 3 {
+        if count == 4 {
             if let Some(host) = self.host.upgrade() {
                 self.send_json(frame::INFO, &host.info());
             }
-            return;
         }
+        let wait = if count > 3 { 5 } else { 2 * count as u64 };
         let events = self.events.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(2 * count as u64)).await;
+            tokio::time::sleep(Duration::from_secs(wait)).await;
             let _ = events.send(Event::Retry(display));
         });
     }
