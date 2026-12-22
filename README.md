@@ -61,7 +61,7 @@ other remote-control apps, this means a program already running as you could go 
 an administrator prompt.
 
 When a newer version is out, the tray menu offers to download it; installing it over the old one keeps your paired
-phones.
+phones. The [changelog](CHANGELOG.md) says what each version changed.
 
 ## Privacy
 

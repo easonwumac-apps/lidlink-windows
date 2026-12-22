@@ -25,6 +25,10 @@ jobs:
           }
           "value=$cargo" >> $env:GITHUB_OUTPUT
 
+      - name: Check that CHANGELOG.md covers this version
+        shell: bash
+        run: bash .github/release-notes.sh "${{ steps.version.outputs.value }}"
+
       - name: Cache OpenSSL
         uses: actions/cache@v6
         with:
@@ -96,6 +100,8 @@ jobs:
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           name: lidlink-windows-setup
@@ -107,12 +113,27 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mv dist/Lidlink-Setup-*.exe dist/Lidlink-Setup.exe
-          gh release create "$GITHUB_REF_NAME" dist/Lidlink-Setup.exe --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+          bash .github/release-notes.sh "${GITHUB_REF_NAME#v}" "$(sha256sum dist/Lidlink-Setup.exe | cut -d' ' -f1)" > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/Lidlink-Setup.exe --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file notes.md \
             --title "Lidlink for Windows ${GITHUB_REF_NAME#v} (beta)"
+
+      # winget takes updates only for a package it already lists.
+      - name: Look for Lidlink on winget
+        id: winget
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/e/easonwumac/Lidlink)
+          case $code in
+            200) echo "listed=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "::notice::winget does not list Lidlink yet: this version was not sent" ;;
+            *) echo "::error::GitHub answered $code"; exit 1 ;;
+          esac
 
       # Opens the winget update pull request from the easonwumac fork; skipped until the WINGET_TOKEN secret exists.
       - name: Send the new version to winget
-        if: env.WINGET_TOKEN != ''
+        if: env.WINGET_TOKEN != '' && steps.winget.outputs.listed == 'true'
         uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         with:
           identifier: easonwumac.Lidlink
