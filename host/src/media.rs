@@ -1,12 +1,14 @@
 //! The computer's end of the picture's UDP path: finds which of the
 //! phone's addresses answers a probe (or takes the phone's own punch), then sends each frame as sealed shards.
 
+use lidlink_away::stun;
 use lidlink_core::media::{self, Header, Kind, Sealer};
+use lidlink_core::wire::AwayAddress;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashMap;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct MediaSender {
@@ -15,6 +17,8 @@ pub struct MediaSender {
     v6: Option<Arc<UdpSocket>>,
     path: Mutex<Option<(Arc<UdpSocket>, SocketAddr)>>,
     frames: Mutex<HashMap<u32, u32>>,
+    /// The STUN question in flight: its transaction, and where the answer goes.
+    asked: Mutex<Option<([u8; 12], mpsc::Sender<stun::Mapped>)>>,
     stopped: AtomicBool,
     decided: AtomicBool,
     on_path: Box<dyn Fn(bool) + Send + Sync>,
@@ -43,6 +47,7 @@ impl MediaSender {
             v6: if loopback_only { None } else { socket(Domain::IPV6, "[::]:0".parse().unwrap()) },
             path: Mutex::new(None),
             frames: Mutex::new(HashMap::new()),
+            asked: Mutex::new(None),
             stopped: AtomicBool::new(false),
             decided: AtomicBool::new(false),
             on_path: Box::new(on_path),
@@ -59,7 +64,14 @@ impl MediaSender {
                             return;
                         }
                         let Ok((n, from)) = socket.recv_from(&mut buffer) else { continue };
-                        let Some((header, _)) = sender.sealer.open(&buffer[..n]) else { continue };
+                        let Some((header, _)) = sender.sealer.open(&buffer[..n]) else {
+                            if let Some((transaction, answer)) = &*sender.asked.lock().unwrap() {
+                                if let Some(mapped) = stun::parse(&buffer[..n], transaction) {
+                                    let _ = answer.send(mapped);
+                                }
+                            }
+                            continue;
+                        };
                         if header.kind == Kind::Answer {
                             let mut path = sender.path.lock().unwrap();
                             if path.is_none() && !sender.decided.swap(true, Ordering::SeqCst) {
@@ -114,6 +126,36 @@ impl MediaSender {
         });
     }
 
+    /// Asks the servers in turn what address the router gives the picture's own socket, for a phone away to punch toward.
+    /// `found` is not called when none answers, or once a path is up or the sender stopped.
+    pub fn locate(self: &Arc<Self>, servers: Vec<String>, found: impl FnOnce(AwayAddress) + Send + 'static) {
+        let this = Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("media-stun".into()).spawn(move || {
+            let (request, transaction) = stun::request();
+            let (tx, rx) = mpsc::channel();
+            if let Some(sender) = this.upgrade() {
+                *sender.asked.lock().unwrap() = Some((transaction, tx));
+            }
+            for server in servers {
+                let Some(to) = server.to_socket_addrs().ok().and_then(|mut list| list.find(SocketAddr::is_ipv4)) else { continue };
+                for _ in 0..2 {
+                    let Some(sender) = this.upgrade() else { return };
+                    if sender.stopped.load(Ordering::Relaxed) || sender.decided.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if let Some(socket) = &sender.v4 {
+                        let _ = socket.send_to(&request, to);
+                    }
+                    drop(sender);
+                    if let Ok(mapped) = rx.recv_timeout(Duration::from_millis(300)) {
+                        eprintln!("media: public address {}:{}", mapped.host, mapped.port);
+                        return found(AwayAddress::new(mapped.host, mapped.port));
+                    }
+                }
+            }
+            eprintln!("media: no STUN server answered");
+        });
+    }
 
     /// False when there is no path or the frame was too big (the caller then asks for a keyframe).
     pub fn send(&self, payload: &[u8], display: u32, keyframe: bool) -> bool {
@@ -155,5 +197,46 @@ impl MediaSender {
 impl Drop for MediaSender {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server answering with the address it saw, as STUN does.
+    fn stun_server() -> String {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 64];
+            while let Ok((_, SocketAddr::V4(from))) = server.recv_from(&mut buffer) {
+                let mut answer = vec![1, 1, 0, 12, 0x21, 0x12, 0xA4, 0x42];
+                answer.extend_from_slice(&buffer[8..20]);
+                answer.extend_from_slice(&[0, 0x20, 0, 8, 0, 1]);
+                answer.extend_from_slice(&(from.port() ^ 0x2112).to_be_bytes());
+                answer.extend(from.ip().octets().iter().zip([0x21, 0x12, 0xA4, 0x42]).map(|(a, b)| a ^ b));
+                server.send_to(&answer, from).unwrap();
+            }
+        });
+        address
+    }
+
+    // A phone whose router drops every probe: only its own packet, to the address it was told, can open the path.
+    #[test]
+    fn phone_behind_a_strict_router_opens_the_path_to_the_located_address() {
+        let key = [7u8; 32];
+        let (tx, rx) = mpsc::channel();
+        let sender = MediaSender::start(&key, true, move |ok| tx.send(ok).unwrap()).unwrap();
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(vec![silent.local_addr().unwrap()]);
+        let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let servers = vec![dead.local_addr().unwrap().to_string(), stun_server()];
+        sender.locate(servers, move |address| {
+            assert_eq!(address.host, "127.0.0.1");
+            let answer = Sealer::new(&key, false).unwrap().seal(&Header::signal(Kind::Answer, 0), &[0; 4]);
+            silent.send_to(&answer, (address.host.as_str(), address.port)).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(true));
     }
 }

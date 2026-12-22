@@ -3,6 +3,7 @@
 
 use crate::host::Host;
 use crate::media::MediaSender;
+use lidlink_away::stun;
 use lidlink_core::pairing::Pairing;
 use lidlink_core::wire::{self, audio, clip_kinds, frame, AwayAddress, AwayKeys, Hello, InputEvent, MediaFeedback, MediaOffer, MediaPath, Rekey, VideoPacket, Watch};
 use std::collections::HashMap;
@@ -534,6 +535,15 @@ impl Session {
             if let Some(port) = sender.port(ip.is_ipv6()) {
                 self.send_json(frame::MEDIA_PATH, &MediaPath { udp: false, port: Some(port), address: Some(AwayAddress::new(ip.to_string(), port)) });
             }
+        } else if !loopback {
+            // Away: a router that lets in only what this PC sent to first drops the phone's packets until both know where to send.
+            let weak = Arc::downgrade(self);
+            let servers = stun::LITERALS.iter().chain(&stun::SERVERS).map(|s| s.to_string()).collect();
+            sender.locate(servers, move |address| {
+                if let Some(session) = weak.upgrade() {
+                    session.send_json(frame::MEDIA_PATH, &MediaPath { udp: false, port: Some(address.port), address: Some(address) });
+                }
+            });
         }
     }
 

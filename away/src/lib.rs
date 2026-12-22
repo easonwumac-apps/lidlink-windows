@@ -5,7 +5,7 @@
 mod identity;
 mod portmap;
 mod rendezvous;
-mod stun;
+pub mod stun;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};

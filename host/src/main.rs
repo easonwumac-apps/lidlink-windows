@@ -225,8 +225,7 @@ async fn start_away(host: &Arc<Host>) {
             let host = host.clone();
             tokio::spawn(async move {
                 let connection = stream.connection;
-                let remote = connection.remote_address();
-                Session::run(host, stream.recv, stream.send, true, Some(remote), None).await;
+                Session::run(host, stream.recv, stream.send, true, Some(stream.remote), None).await;
                 connection.close(0u32.into(), b"");
             });
         }

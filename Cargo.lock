@@ -835,7 +835,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "lidlink-audio"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "lidlink-core",
  "png",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-away"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-capture"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "lidlink-core",
  "windows 0.61.3",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-files"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "lidlink-core",
  "serde",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-host"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-input"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "lidlink-core",
  "png",
