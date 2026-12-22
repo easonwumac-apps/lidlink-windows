@@ -26,6 +26,10 @@ use crate::{
 const KEY_RETRY: Duration = Duration::from_millis(300);
 const IDLE_WAIT_MS: u32 = 16;
 const RETRY_FOR: Duration = Duration::from_secs(5);
+/// An encoder that took textures but gave nothing back for this long gets frames through system memory instead.
+const SILENT_FOR: Duration = Duration::from_secs(2);
+/// How late a frame may go out without moving the ones after it.
+const SLACK: Duration = Duration::from_millis(2);
 
 /// Counters since the stream started; times are sums over `packets`.
 #[derive(Debug, Clone, Default)]
@@ -37,6 +41,7 @@ pub struct StreamStats {
     pub keyframes: u64,
     pub latency_us: u64,
     pub encode_us: u64,
+    /// Its name, and whether it takes frames as textures or through system memory.
     pub encoder: String,
     pub hevc: bool,
     pub size: (u32, u32),
@@ -81,7 +86,7 @@ impl VideoStream {
             bitrate: AtomicU32::new(bitrate),
             config: Mutex::new((max_width, fps.clamp(1, 240))),
             config_changed: AtomicBool::new(false),
-            texture_ok: AtomicBool::new(std::env::var_os("LIDLINK_TEXTURE").is_some()),
+            texture_ok: AtomicBool::new(true),
             info: Mutex::new((String::new(), false, (0, 0))),
             start: Instant::now(),
         });
@@ -167,6 +172,7 @@ fn run(ctl: Arc<Ctl>, ready: mpsc::SyncSender<Result<(), String>>) {
     }
     let mut ready = Some(ready);
     let mut failing_since: Option<Instant> = None;
+    let mut ran = Duration::ZERO;
     while !ctl.stop.load(Acquire) {
         let end = match Session::open(&ctl) {
             Ok(mut session) => {
@@ -174,7 +180,10 @@ fn run(ctl: Arc<Ctl>, ready: mpsc::SyncSender<Result<(), String>>) {
                     let _ = tx.send(Ok(()));
                 }
                 failing_since = None;
-                session.run(&ctl)
+                let opened = Instant::now();
+                let end = session.run(&ctl);
+                ran = opened.elapsed();
+                end
             }
             Err(e) => {
                 if let Some(tx) = ready.take() {
@@ -189,6 +198,8 @@ fn run(ctl: Arc<Ctl>, ready: mpsc::SyncSender<Result<(), String>>) {
             End::Restart => {}
             End::Lost(reason) => {
                 log(format!("capture lost: {reason}"));
+                // Switching to the lock screen or an elevation prompt loses a running capture once: be back at once.
+                let pause = if std::mem::take(&mut ran) > Duration::from_secs(1) { 20 } else { 250 };
                 let since = *failing_since.get_or_insert_with(Instant::now);
                 if since.elapsed() > RETRY_FOR {
                     if !ctl.stop.load(Acquire) {
@@ -198,7 +209,7 @@ fn run(ctl: Arc<Ctl>, ready: mpsc::SyncSender<Result<(), String>>) {
                     }
                     break;
                 }
-                sleep_unless_stopped(&ctl, Duration::from_millis(250));
+                sleep_unless_stopped(&ctl, Duration::from_millis(pause));
             }
         }
     }
@@ -227,16 +238,22 @@ impl Session {
     fn open(ctl: &Arc<Ctl>) -> Result<Session, String> {
         let config = *ctl.config.lock().unwrap_or_else(|e| e.into_inner());
         ctl.config_changed.store(false, Release);
-        let capture = Capture::open(ctl.display, config.0, config.1)?;
+        if crate::desktop::following() {
+            crate::desktop::attach_input_desktop();
+        }
+        let capture = Capture::open(ctl.display, config.0, config.1, ctl.texture_ok.load(Acquire))?;
         let params = Params { width: capture.target.0, height: capture.target.1, fps: config.1, bitrate: ctl.bitrate.load(Acquire) };
         let software_only = capture.cpu_convert();
-        let want_texture = ctl.texture_ok.load(Acquire) && !software_only;
+        let want_texture = capture.takes_textures();
         let mut errors = Vec::new();
         for kind in candidates(software_only) {
             match Encoder::open(kind, &params, &capture.device, capture.luid, want_texture, ctl.link.clone(), ctl.counters.clone(), ctl.sink.clone()) {
+                // Better the hardware encoder through system memory than the software one.
+                Ok(encoder) if want_texture && !encoder.texture_input => break,
                 Ok(encoder) => {
                     log(format!("using {} ({:?}) {}x{}", encoder.name, encoder.kind, params.width, params.height));
-                    *ctl.info.lock().unwrap_or_else(|e| e.into_inner()) = (encoder.name.clone(), encoder.kind.hevc, capture.target);
+                    let name = format!("{}, {}", encoder.name, if encoder.texture_input { "from textures" } else { "through memory" });
+                    *ctl.info.lock().unwrap_or_else(|e| e.into_inner()) = (name, encoder.kind.hevc, capture.target);
                     ctl.link.key.store(true, Release);
                     ctl.link.want.store(true, Release);
                     ctl.link.discard.store(true, Release);
@@ -245,6 +262,12 @@ impl Session {
                 }
                 Err(e) => errors.push(format!("{kind:?}: {e}")),
             }
+        }
+        if want_texture {
+            log(format!("no encoder takes textures: {}", errors.join("; ")));
+            ctl.texture_ok.store(false, Release);
+            drop(capture);
+            return Self::open(ctl);
         }
         Err(format!("no encoder: {}", errors.join("; ")))
     }
@@ -257,6 +280,8 @@ impl Session {
         let mut bitrate = ctl.bitrate.load(Acquire);
         let bench = std::env::var_os("LIDLINK_BENCH").is_some();
         let mut forced = Instant::now();
+        let before = ctl.counters.outputs.load(Relaxed);
+        let mut first_submit: Option<Instant> = None;
         loop {
             if ctl.stop.load(Acquire) {
                 return End::Stop;
@@ -267,6 +292,13 @@ impl Session {
             if ctl.link.failed.load(Acquire) {
                 ctl.texture_ok.store(false, Release);
                 return End::Lost("encoder failed".into());
+            }
+            if self.encoder.texture_input
+                && first_submit.is_some_and(|t| t.elapsed() > SILENT_FOR)
+                && ctl.counters.outputs.load(Relaxed) == before
+            {
+                ctl.texture_ok.store(false, Release);
+                return End::Lost("no output from textures".into());
             }
             let wanted = ctl.bitrate.load(Acquire);
             if wanted != bitrate {
@@ -297,6 +329,10 @@ impl Session {
                 }
                 Ok(Acquired::Idle) => {}
                 Err(crate::gpu::CaptureError::Lost(e)) => return End::Lost(e),
+                Err(crate::gpu::CaptureError::Shared(e)) => {
+                    ctl.texture_ok.store(false, Release);
+                    return End::Lost(e);
+                }
             }
 
             if bench && self.capture.have_frame {
@@ -315,7 +351,11 @@ impl Session {
                     return End::Lost(e);
                 }
                 dirty = false;
-                last_submit = Some(now);
+                first_submit.get_or_insert(now);
+                last_submit = Some(match last_submit {
+                    Some(t) if due => (t + interval).max(now - SLACK),
+                    _ => now,
+                });
             }
         }
     }

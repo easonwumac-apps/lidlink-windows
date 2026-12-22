@@ -4,6 +4,8 @@
 mod autostart;
 mod bonjour;
 mod curtain;
+mod desktop_link;
+mod helper;
 mod host;
 mod media;
 mod nearby;
@@ -11,6 +13,7 @@ mod nearby_prompt;
 mod netif;
 mod power;
 mod server;
+mod service;
 mod session;
 mod store;
 mod thumbnails;
@@ -46,6 +49,23 @@ fn main() {
         let allowed = nearby_prompt::ask_owner(args.get(at + 1).map_or("iPhone", |s| s), "123 456", &gone);
         std::process::exit(if allowed { 0 } else { 1 });
     }
+    // The service and its helper run as SYSTEM: their logs go to SYSTEM's own folder, where other users cannot
+    // plant a link for them to write through.
+    for (flag, log, run) in [("--service", "service.log", service::run as fn()), ("--desktop-helper", "helper.log", helper::run)] {
+        if args.first().map(String::as_str) == Some(flag) {
+            if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+                attach_console(std::path::PathBuf::from(dir).join("Lidlink").join(log));
+            }
+            run();
+            return;
+        }
+    }
+    // For the installer, which runs elevated.
+    match args.first().map(String::as_str) {
+        Some("--install-service") => std::process::exit(report(service::install())),
+        Some("--remove-service") => std::process::exit(report(service::remove())),
+        _ => {}
+    }
     let mut options = Options { port: None, pair_url: None, dry_input: false, store: store::Store::default_path() };
     let mut show_ui = true;
     let mut background = false;
@@ -61,7 +81,7 @@ fn main() {
             _ => usage(),
         }
     }
-    attach_console();
+    attach_console(store::Store::default_path().with_file_name("host.log"));
     if !options.loopback() && already_running() {
         return;
     }
@@ -83,6 +103,16 @@ fn main() {
         runtime.block_on(async {
             let _ = tokio::signal::ctrl_c().await;
         });
+    }
+}
+
+fn report(result: Result<(), String>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
     }
 }
 
@@ -128,6 +158,9 @@ async fn run(host: Arc<Host>) {
         eprintln!("bonjour: not advertising");
     }
     tokio::spawn(server::serve(host.clone(), listener, context));
+    if !host.options.dry_input {
+        tokio::spawn(desktop_link::keep());
+    }
     let mut nearby = None;
     if !host.options.loopback() {
         sync_away(&host).await;
@@ -200,8 +233,8 @@ async fn start_away(host: &Arc<Host>) {
     });
 }
 
-/// Logs go to the stderr it was given, else the terminal it was started from, else `%APPDATA%\Lidlink\host.log`.
-fn attach_console() {
+/// Logs go to the stderr it was given, else the terminal it was started from, else `path`.
+fn attach_console(path: std::path::PathBuf) {
     use std::os::windows::io::IntoRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE};
@@ -215,7 +248,6 @@ fn attach_console() {
     if present() {
         return;
     }
-    let path = store::Store::default_path().with_file_name("host.log");
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

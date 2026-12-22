@@ -12,3 +12,5 @@ These servers see this PC's IP address.
 Once a day Lidlink asks GitHub whether a newer version is out, sending only its version number.
 
 You can turn both off from the Lidlink icon in the notification area: "Connect from away" and "Check for updates". With "Connect from away" off, phones reach this PC only on the same network.
+
+So that your phone can also use the lock screen and administrator prompts, Lidlink installs a Windows service, Lidlink Desktop, which runs as SYSTEM and takes requests only from Lidlink running in your session. It sends nothing over the network.

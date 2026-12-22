@@ -1,5 +1,6 @@
 //! Streams the primary display for a few seconds and writes the result as an Annex B elementary stream.
-//! `LIDLINK_FORCE_H264=1` forces H.264; `LIDLINK_CAPTURE_LOG=1` logs encoder setup.
+//! `LIDLINK_FORCE_H264=1` forces H.264; `LIDLINK_CAPTURE_LOG=1` logs encoder setup; `LIDLINK_WIDTH`, `LIDLINK_FPS` and
+//! `LIDLINK_SECS` set the picture's width, its rate and the length.
 
 use std::{
     fs::File,
@@ -37,6 +38,7 @@ fn main() {
     }
     let secs: u64 = std::env::var("LIDLINK_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
     let fps: u32 = std::env::var("LIDLINK_FPS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let width: u32 = std::env::var("LIDLINK_WIDTH").ok().and_then(|v| v.parse().ok()).unwrap_or(1920);
     let main = displays.iter().find(|d| d.main).or(displays.first()).expect("no display");
     let dir = std::env::temp_dir().join("lidlink-capture");
     std::fs::create_dir_all(&dir).unwrap();
@@ -78,7 +80,7 @@ fn main() {
     let stopped = Arc::new(Mutex::new(false));
     let s = stopped.clone();
     let started = Instant::now();
-    let stream = lidlink_capture::VideoStream::start(main.id, 1920, fps, 20_000_000, on_packet, Box::new(move || *s.lock().unwrap() = true))
+    let stream = lidlink_capture::VideoStream::start(main.id, width, fps, 20_000_000, on_packet, Box::new(move || *s.lock().unwrap() = true))
         .expect("start");
     println!("started in {:?}", started.elapsed());
 

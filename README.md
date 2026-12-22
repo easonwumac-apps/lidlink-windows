@@ -20,14 +20,15 @@ sound, share the clipboard and send files either way, at home or away.
 - Files: send from the phone (they land in Downloads), send files from the PC with **Send Files to Phone…** in the
   tray menu, and browse the PC's Desktop, Documents, Downloads, Pictures, Music and Videos from the Files app
 - Pictures of the PC's screens on the phone's home screen, and sharp screenshots
+- The lock screen and administrator prompts: type your PIN or password, or click **Yes**, from the phone
 - Darkening the PC's own screens while you work on it from the phone
 - Sleep, restart and shut down from the phone, and waking other computers on the same network
 - Adding the PC from a phone nearby without the code: both show the same six digits and you allow it on the PC
 - Connecting from outside the home network, without a VPN or opening ports
 
 Not available on Windows: using the iPad as an extra display for the PC, the phone's microphone or camera in PC apps,
-the menus of the app in front, the assistant, and the lock screen or administrator prompts (Windows does not let an
-app see or click those).
+the menus of the app in front, the assistant, and the sign-in screen after the PC starts, before anyone has signed in
+(Lidlink starts when you sign in).
 
 ## Keyboard
 
@@ -52,6 +53,12 @@ phone can reach the PC whenever it is on. Click the tray icon to show the code a
 lift the darkened screens, to quit, or to turn off **Open at login**.
 
 The code changes every three minutes. Phones paired before stay paired until you remove them with **×** in the window.
+
+Windows shows the lock screen and administrator prompts on a separate, protected screen that apps cannot see. To
+reach it, the installer adds a Windows service, **Lidlink Desktop**, which runs as SYSTEM and starts a small helper in
+your session for the screen picture and input; it takes requests only from Lidlink running in that session. As with
+other remote-control apps, this means a program already running as you could go through Lidlink to click **Yes** on
+an administrator prompt.
 
 When a newer version is out, the tray menu offers to download it; installing it over the old one keeps your paired
 phones.
@@ -92,10 +99,10 @@ release build:
 
 ```powershell
 .\installer\notices.ps1
-iscc /DAppVersion=0.1.3 installer\lidlink.iss
+iscc /DAppVersion=0.1.4 installer\lidlink.iss
 ```
 
-The installer is `target\installer\Lidlink-Setup-0.1.3.exe`.
+The installer is `target\installer\Lidlink-Setup-0.1.4.exe`.
 
 ## License
 

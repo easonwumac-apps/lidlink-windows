@@ -207,9 +207,7 @@ impl Host {
     pub fn shutdown(&self) {
         self.curtain.lock().unwrap().set(false);
         drop(self.away.lock().unwrap().take());
-        if let Some(injector) = self.injector.lock().unwrap().as_mut() {
-            injector.release_all();
-        }
+        self.release_input();
     }
 
     pub fn set_away(&self, away: lidlink_away::Away) {
@@ -556,9 +554,7 @@ impl Host {
         if !any {
             drop(self.thumbnails.lock().unwrap().take());
             self.received.abort_all();
-            if let Some(injector) = self.injector.lock().unwrap().as_mut() {
-                injector.release_all();
-            }
+            self.release_input();
             *self.cursor.lock().unwrap() = None;
         } else {
             let mut cursor = self.cursor.lock().unwrap();
@@ -584,7 +580,18 @@ impl Host {
         self.refresh_ui();
     }
 
+    /// Lets go of every key and button held for the phones, here and in the desktop helper.
+    fn release_input(&self) {
+        crate::desktop_link::release();
+        if let Some(injector) = self.injector.lock().unwrap().as_mut() {
+            injector.release_all();
+        }
+    }
+
     pub fn input(&self, event: &lidlink_core::wire::InputEvent) {
+        if !self.options.dry_input && crate::desktop_link::input(event) {
+            return;
+        }
         match self.injector.lock().unwrap().as_mut() {
             Some(injector) => injector.handle(event),
             None => {

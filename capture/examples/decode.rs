@@ -62,6 +62,7 @@ struct Decoder {
     frames: u32,
     size: (u32, u32),
     luma: f64,
+    last: Vec<u8>,
 }
 
 impl Decoder {
@@ -103,6 +104,7 @@ impl Decoder {
                                 let n = ((self.size.0 * self.size.1) as usize).min(len as usize);
                                 let y = std::slice::from_raw_parts(ptr, n);
                                 self.luma = y.iter().step_by(97).map(|&v| v as f64).sum::<f64>() / y.iter().step_by(97).count().max(1) as f64;
+                                self.last = std::slice::from_raw_parts(ptr, len as usize).to_vec();
                                 let _ = buffer.Unlock();
                             }
                         }
@@ -140,7 +142,7 @@ fn open(subtype: GUID) -> Option<IMFTransform> {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: decode <annex-b file>");
+    let path = std::env::args().nth(1).expect("usage: decode <annex-b file> [last frame as NV12]");
     let data = std::fs::read(&path).expect("read");
     let first = units(&data).first().map(|u| u[0]).expect("empty stream");
     let hevc = (first >> 1) & 0x3f == 32;
@@ -159,7 +161,7 @@ fn main() {
         t.SetGUID(&MF_MT_SUBTYPE, &subtype).unwrap();
         t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).unwrap();
         mft.SetInputType(0, &t, 0).expect("set input type");
-        let mut d = Decoder { mft, frames: 0, size: (0, 0), luma: 0.0 };
+        let mut d = Decoder { mft, frames: 0, size: (0, 0), luma: 0.0, last: Vec::new() };
         d.pick_output();
         d.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).unwrap();
         d.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).unwrap();
@@ -186,5 +188,8 @@ fn main() {
         d.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).unwrap();
         d.drain();
         println!("decoded {} frames of {} access units, {}x{}, mean luma of last frame {:.1}", d.frames, aus.len(), d.size.0, d.size.1, d.luma);
+        if let Some(out) = std::env::args().nth(2) {
+            std::fs::write(out, &d.last).expect("write the last frame (NV12)");
+        }
     }
 }

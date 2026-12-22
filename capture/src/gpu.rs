@@ -11,7 +11,7 @@ use std::{
 use windows::{
     core::Interface,
     Win32::{
-        Foundation::{HMODULE, LUID, RECT},
+        Foundation::{HMODULE, LUID, RECT, S_OK},
         Graphics::{
             Direct3D::*,
             Direct3D11::*,
@@ -35,17 +35,31 @@ pub(crate) enum Acquired {
 pub(crate) enum CaptureError {
     /// Duplication lost: recreate everything.
     Lost(String),
+    /// The image shared between the two devices failed: recreate without it.
+    Shared(String),
 }
 
 pub(crate) struct Capture {
+    /// Converts frames, and is the encoder's device when it takes textures.
     pub device: ID3D11Device,
     pub luid: LUID,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
     pub target: (u32, u32),
+    /// The latest desktop image, on `device`.
     latest: ID3D11Texture2D,
+    shared: Option<Shared>,
     path: Path,
     pub have_frame: bool,
+}
+
+/// Duplication on a device of its own: waiting for a new image holds that device's lock, and an encoder that shared
+/// it would wait along. `texture` is `latest` as that device sees it; the keyed mutex orders the two GPUs' queues.
+struct Shared {
+    context: ID3D11DeviceContext,
+    texture: ID3D11Texture2D,
+    writer: IDXGIKeyedMutex,
+    reader: IDXGIKeyedMutex,
 }
 
 enum Path {
@@ -72,6 +86,9 @@ struct Cpu {
 }
 
 const POOL: usize = 12;
+const INPUT_BIND: u32 = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
+/// Both sides run on the capture thread, so only a hung GPU makes one wait for the other.
+const SYNC_MS: u32 = 1000;
 
 fn even(value: u32) -> u32 {
     (value & !1).max(2)
@@ -111,6 +128,17 @@ fn find_output(id: u32) -> Option<(IDXGIAdapter1, IDXGIOutput)> {
 fn force_cpu() -> bool {
     static FORCE: OnceLock<bool> = OnceLock::new();
     *FORCE.get_or_init(|| std::env::var_os("LIDLINK_CPU_CONVERT").is_some())
+}
+
+/// Textures instead of a copy through system memory halve the delay on Intel (UHD 770: 10 to 5 ms at 1080p60);
+/// other makers' encoders are not measured yet. `LIDLINK_TEXTURE` = 1 or 0 overrides.
+fn textures_suit(vendor: u32) -> bool {
+    const INTEL: u32 = 0x8086;
+    match std::env::var("LIDLINK_TEXTURE").as_deref() {
+        Ok("0") => false,
+        Ok(_) => true,
+        Err(_) => vendor == INTEL,
+    }
 }
 
 fn create_device(adapter: &IDXGIAdapter, flags: D3D11_CREATE_DEVICE_FLAG, levels: &[D3D_FEATURE_LEVEL]) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
@@ -166,10 +194,12 @@ impl Video {
 }
 
 impl Capture {
-    pub fn open(display: u32, max_width: u32, fps: u32) -> Result<Capture, String> {
+    /// `textures`: may hand the encoder textures, where that is known to be faster; see `takes_textures`.
+    pub fn open(display: u32, max_width: u32, fps: u32, textures: bool) -> Result<Capture, String> {
         let (adapter, output) = find_output(display).ok_or("display not found")?;
         unsafe {
-            let luid = adapter.GetDesc1().map_err(|e| e.to_string())?.AdapterLuid;
+            let desc = adapter.GetDesc1().map_err(|e| e.to_string())?;
+            let luid = desc.AdapterLuid;
             let base: IDXGIAdapter = adapter.cast().map_err(|e| e.to_string())?;
             let cpu_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
             let mut reason = String::from("LIDLINK_CPU_CONVERT set");
@@ -198,18 +228,39 @@ impl Capture {
                 let _ = mt.SetMultithreadProtected(true);
             }
 
+            let separate = if textures && !force_cpu() && textures_suit(desc.VendorId) {
+                create_device(&base, cpu_flags, &[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]).ok()
+            } else {
+                None
+            };
             let output1: IDXGIOutput1 = output.cast().map_err(|e| e.to_string())?;
-            let duplication = output1.DuplicateOutput(&device).map_err(|e| format!("duplicate output: {e}"))?;
+            let duplication = output1
+                .DuplicateOutput(separate.as_ref().map_or(&device, |(d, _)| d))
+                .map_err(|e| format!("duplicate output: {e}"))?;
             let mode = duplication.GetDesc().ModeDesc;
             let source = (mode.Width, mode.Height);
             let target = target_size(source, max_width);
 
+            let mut shared = None;
             let video = if force_cpu() {
                 None
             } else {
-                let latest = create_texture(&device, source, DXGI_FORMAT_B8G8R8A8_UNORM, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32);
+                let two_devices = separate.is_some();
+                let latest = match separate {
+                    Some((other, other_context)) => share_texture(&other, other_context, &device, source).map(|(s, latest)| {
+                        shared = Some(s);
+                        latest
+                    }),
+                    None => create_texture(&device, source, DXGI_FORMAT_B8G8R8A8_UNORM, INPUT_BIND),
+                };
                 match latest.and_then(|latest| Video::new(&device, &context, &latest, source, target, fps).map(|video| (latest, video))) {
                     Ok(pair) => Some(pair),
+                    Err(e) if two_devices => {
+                        log(e);
+                        // Dropped first: an output can be duplicated once at a time.
+                        drop(duplication);
+                        return Self::open(display, max_width, fps, false);
+                    }
                     Err(e) => {
                         reason = e;
                         None
@@ -246,8 +297,13 @@ impl Capture {
                 }
             }
 
-            Ok(Capture { device, luid, context, duplication, target, latest, path, have_frame: false })
+            Ok(Capture { device, luid, context, duplication, target, latest, shared, path, have_frame: false })
         }
+    }
+
+    /// Whether the encoder can take this capture's textures.
+    pub fn takes_textures(&self) -> bool {
+        self.shared.is_some() && matches!(self.path, Path::Gpu(_))
     }
 
     pub fn cpu_convert(&self) -> bool {
@@ -268,7 +324,14 @@ impl Capture {
             let updated = info.LastPresentTime != 0;
             if updated {
                 if let Some(texture) = resource.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
-                    self.context.CopyResource(&self.latest, &texture);
+                    match &self.shared {
+                        Some(s) => {
+                            acquire_sync(&s.writer).map_err(CaptureError::Shared)?;
+                            s.context.CopyResource(&s.texture, &texture);
+                            s.writer.ReleaseSync(0).map_err(|e| CaptureError::Shared(format!("shared image: {e}")))?;
+                        }
+                        None => self.context.CopyResource(&self.latest, &texture),
+                    }
                     self.have_frame = true;
                 }
             }
@@ -326,9 +389,15 @@ impl Capture {
                 ppFutureSurfacesRight: std::ptr::null_mut(),
             };
             let streams = [stream];
+            if let Some(s) = &self.shared {
+                acquire_sync(&s.reader)?;
+            }
             let blt = video.video_context.VideoProcessorBlt(&video.processor, &view.ok_or("vp output view")?, 0, &streams);
             let [stream] = streams;
             drop(ManuallyDrop::into_inner(stream.pInputSurface));
+            if let Some(s) = &self.shared {
+                s.reader.ReleaseSync(0).map_err(|e| format!("shared image: {e}"))?;
+            }
             blt.map_err(|e| format!("vp blt: {e}"))?;
             self.context.Flush();
             Ok(nv12)
@@ -420,7 +489,31 @@ fn memory_buffer_sample(size: usize, fill: impl FnOnce(*mut u8)) -> Result<IMFSa
     }
 }
 
+/// A wait that times out is a success code, which the wrapper method does not tell apart.
+fn acquire_sync(mutex: &IDXGIKeyedMutex) -> Result<(), String> {
+    let result = unsafe { (Interface::vtable(mutex).AcquireSync)(mutex.as_raw(), 0, SYNC_MS) };
+    if result == S_OK { Ok(()) } else { Err(format!("shared image: {result:?}")) }
+}
+
+/// One desktop-sized image on two devices: written through the returned `Shared`, read on `device`.
+fn share_texture(from: &ID3D11Device, context: ID3D11DeviceContext, device: &ID3D11Device, size: (u32, u32)) -> Result<(Shared, ID3D11Texture2D), String> {
+    let e = |e: windows::core::Error| format!("shared image: {e}");
+    unsafe {
+        let texture = create_texture_with(from, size, DXGI_FORMAT_B8G8R8A8_UNORM, INPUT_BIND, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32)?;
+        let handle = texture.cast::<IDXGIResource>().and_then(|r| r.GetSharedHandle()).map_err(e)?;
+        let mut opened: Option<ID3D11Texture2D> = None;
+        device.OpenSharedResource(handle, &mut opened).map_err(e)?;
+        let latest = opened.ok_or("shared image")?;
+        let (writer, reader) = (texture.cast().map_err(e)?, latest.cast().map_err(e)?);
+        Ok((Shared { context, texture, writer, reader }, latest))
+    }
+}
+
 fn create_texture(device: &ID3D11Device, size: (u32, u32), format: DXGI_FORMAT, bind: u32) -> Result<ID3D11Texture2D, String> {
+    create_texture_with(device, size, format, bind, 0)
+}
+
+fn create_texture_with(device: &ID3D11Device, size: (u32, u32), format: DXGI_FORMAT, bind: u32, misc: u32) -> Result<ID3D11Texture2D, String> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: size.0,
         Height: size.1,
@@ -431,7 +524,7 @@ fn create_texture(device: &ID3D11Device, size: (u32, u32), format: DXGI_FORMAT, 
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: bind,
         CPUAccessFlags: 0,
-        MiscFlags: 0,
+        MiscFlags: misc,
     };
     let mut texture = None;
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }.map_err(|e| format!("create texture: {e}"))?;

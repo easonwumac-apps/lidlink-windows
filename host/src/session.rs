@@ -54,7 +54,7 @@ pub struct Session {
     rate: Mutex<Rate>,
     udp: AtomicBool,
     media: Mutex<Option<Arc<MediaSender>>>,
-    streams: Mutex<HashMap<u32, lidlink_capture::VideoStream>>,
+    streams: Mutex<HashMap<u32, crate::desktop_link::Stream>>,
     restarts: Mutex<HashMap<u32, u32>>,
     sound: Mutex<Option<lidlink_audio::AudioCapture>>,
     curtain: AtomicBool,
@@ -380,7 +380,7 @@ impl Session {
             rate.bitrate
         };
         let share = (bitrate / displays.len().max(1) as i64) as u32;
-        let stale: Vec<lidlink_capture::VideoStream> = {
+        let stale: Vec<crate::desktop_link::Stream> = {
             let mut streams = self.streams.lock().unwrap();
             let gone: Vec<u32> = streams.keys().copied().filter(|d| !displays.contains(d)).collect();
             gone.into_iter().filter_map(|d| streams.remove(&d)).collect()
@@ -412,7 +412,7 @@ impl Session {
         let on_stopped = Box::new(move || {
             let _ = events.send(Event::StreamStopped(display));
         });
-        match lidlink_capture::VideoStream::start(display, max_width, fps, bitrate, on_packet, on_stopped) {
+        match crate::desktop_link::Stream::start(display, max_width, fps, bitrate, on_packet, on_stopped) {
             Ok(stream) => {
                 self.streams.lock().unwrap().insert(display, stream);
                 self.restarts.lock().unwrap().remove(&display);
@@ -565,7 +565,7 @@ impl Session {
     }
 
     pub fn stop(&self) {
-        let streams: Vec<lidlink_capture::VideoStream> = self.streams.lock().unwrap().drain().map(|(_, s)| s).collect();
+        let streams: Vec<crate::desktop_link::Stream> = self.streams.lock().unwrap().drain().map(|(_, s)| s).collect();
         drop(streams);
         *self.sound.lock().unwrap() = None;
         if let Some(media) = self.media.lock().unwrap().take() {

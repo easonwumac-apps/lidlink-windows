@@ -82,6 +82,8 @@ pub(crate) struct Counters {
     pub latency_us: AtomicU64,
     /// Encoder input to packet, microseconds, summed.
     pub encode_us: AtomicU64,
+    /// Everything the encoder gave back, delivered or not.
+    pub outputs: AtomicU64,
 }
 
 pub(crate) type Sink = Mutex<Box<dyn FnMut(VideoPacket) -> bool + Send>>;
@@ -448,6 +450,7 @@ impl Inner {
                     Err(e) => return Err(format!("process output: {e}")),
                 }
                 let Some(sample) = sample else { return Ok(None) };
+                counters.outputs.fetch_add(1, Relaxed);
                 let time = sample.GetSampleTime().unwrap_or(0);
                 let buffer = sample.ConvertToContiguousBuffer().map_err(|e| e.to_string())?;
                 let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);

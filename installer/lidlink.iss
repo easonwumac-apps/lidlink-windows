@@ -2,7 +2,7 @@
 ; (run from the repository root, after `cargo build --release`).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.3"
+  #define AppVersion "0.1.4"
 #endif
 
 #define AppName "Lidlink"
@@ -75,16 +75,50 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; \
   Parameters: "advfirewall firewall add rule name=""{#AppName}"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any"; \
   Flags: runhidden waituntilterminated; StatusMsg: "Configuring the firewall..."
+Filename: "{app}\{#AppExe}"; Parameters: "--install-service"; \
+  Flags: runhidden waituntilterminated; StatusMsg: "Starting the Lidlink Desktop service..."
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; \
   Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
+; First, or the service manager starts it again after taskkill ends it.
+Filename: "{app}\{#AppExe}"; Parameters: "--remove-service"; \
+  Flags: runhidden waituntilterminated; RunOnceId: "RemoveService"
 Filename: "{sys}\taskkill.exe"; Parameters: "/im {#AppExe} /f"; \
   Flags: runhidden waituntilterminated; RunOnceId: "StopLidlink"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"""; \
   Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewallRule"
 
 [Code]
+var
+  ServiceRemoved, Installed: Boolean;
+
+// The service and its helper run the installed program: stop them before files are replaced. A version from
+// before the service does not know the switch and exits at once.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if FileExists(ExpandConstant('{app}\{#AppExe}')) then
+    ServiceRemoved := Exec(ExpandConstant('{app}\{#AppExe}'), '--remove-service', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+// An update that stopped partway (Lidlink could not be closed, or it was cancelled) puts the service back.
+procedure DeinitializeSetup();
+var
+  Code: Integer;
+begin
+  if ServiceRemoved and not Installed and FileExists(ExpandConstant('{app}\{#AppExe}')) then
+    Exec(ExpandConstant('{app}\{#AppExe}'), '--install-service', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 // The tray menu can turn autostart on without the installer's task, so remove the value unconditionally.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
