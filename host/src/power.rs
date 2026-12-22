@@ -13,17 +13,18 @@ use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_DISPLAY_REQUIRED,
 };
 use windows::Win32::System::Shutdown::{
-    ExitWindowsEx, EWX_FORCEIFHUNG, EWX_POWEROFF, EWX_REBOOT, EWX_SHUTDOWN, EXIT_WINDOWS_FLAGS, SHTDN_REASON_FLAG_PLANNED,
+    ExitWindowsEx, LockWorkStation, EWX_FORCEIFHUNG, EWX_POWEROFF, EWX_REBOOT, EWX_SHUTDOWN, EXIT_WINDOWS_FLAGS, SHTDN_REASON_FLAG_PLANNED,
     SHTDN_REASON_MAJOR_OTHER, SHTDN_REASON_MINOR_OTHER, SHUTDOWN_REASON,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken, POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
 
-/// `PowerAction` on the wire: 1 sleep, 2 restart, 3 shut down.
+/// `PowerAction` on the wire: 1 sleep, 2 restart, 3 shut down, 4 lock (a phone's Windows+L, which Windows ignores from SendInput).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Sleep,
     Restart,
     ShutDown,
+    Lock,
 }
 
 impl Action {
@@ -32,6 +33,7 @@ impl Action {
             1 => Some(Action::Sleep),
             2 => Some(Action::Restart),
             3 => Some(Action::ShutDown),
+            4 => Some(Action::Lock),
             _ => None,
         }
     }
@@ -40,7 +42,7 @@ impl Action {
     fn exit(self) -> Option<(EXIT_WINDOWS_FLAGS, SHUTDOWN_REASON)> {
         let reason = SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED;
         match self {
-            Action::Sleep => None,
+            Action::Sleep | Action::Lock => None,
             Action::Restart => Some((EWX_REBOOT | EWX_FORCEIFHUNG, reason)),
             Action::ShutDown => Some((EWX_SHUTDOWN | EWX_POWEROFF | EWX_FORCEIFHUNG, reason)),
         }
@@ -51,6 +53,12 @@ impl Action {
 pub fn act(action: u8) {
     let Some(action) = Action::from_wire(action) else { return };
     eprintln!("power: {action:?}");
+    if action == Action::Lock {
+        if let Err(error) = unsafe { LockWorkStation() } {
+            eprintln!("power: LockWorkStation {error}");
+        }
+        return;
+    }
     match action.exit() {
         None => {
             std::thread::spawn(|| {
@@ -161,7 +169,8 @@ mod tests {
         assert_eq!(Action::from_wire(2), Some(Action::Restart));
         assert_eq!(Action::from_wire(3), Some(Action::ShutDown));
         assert_eq!(Action::from_wire(0), None);
-        assert_eq!(Action::from_wire(4), None);
+        assert_eq!(Action::from_wire(4), Some(Action::Lock));
+        assert_eq!(Action::from_wire(5), None);
     }
 
     #[test]

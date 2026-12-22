@@ -13,4 +13,4 @@ mod testutil;
 pub use filewire::FileEntry;
 pub use pick::pick_files;
 pub use service::FileService;
-pub use transfer::{downloads_folder, send_file, FileReceiver};
+pub use transfer::{downloads_folder, send_file, send_files, FileReceiver};

@@ -172,11 +172,11 @@ impl Session {
         self.out.send(Out::Video(framed)).is_ok()
     }
 
-    /// One file to this phone, a chunk at a time.
-    pub fn send_file(self: &Arc<Self>, path: std::path::PathBuf) {
+    /// Files to this phone one after another, a chunk at a time.
+    pub fn send_files(self: &Arc<Self>, paths: Vec<std::path::PathBuf>) {
         let out = self.out.clone();
-        lidlink_files::send_file(
-            path,
+        lidlink_files::send_files(
+            paths,
             Box::new(move |payload| {
                 let (ack, written) = std::sync::mpsc::channel();
                 out.send(Out::Acked(wire::encode(frame::FILE, &payload), ack)).is_ok() && written.recv().unwrap_or(false)
@@ -322,11 +322,7 @@ impl Session {
             }
             frame::PICK_FILES => {
                 let this = self.clone();
-                tokio::task::spawn_blocking(move || {
-                    for path in lidlink_files::pick_files() {
-                        this.send_file(path);
-                    }
-                });
+                tokio::task::spawn_blocking(move || this.send_files(lidlink_files::pick_files()));
             }
             frame::EXTEND => {
                 // Not on Windows yet: the phone is told no display could be made.

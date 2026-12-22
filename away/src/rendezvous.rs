@@ -128,12 +128,19 @@ impl Mailbox {
         let mut tries = 0u32;
         loop {
             let reason = self.session(&mut tries).await;
+            eprintln!("mailbox {}: {:?}, try {}", &self.id[..8], reason, tries + 1);
             if reason == Ended::Kicked {
                 tries = 0;
                 continue;
             }
             tries += 1;
-            let pause = Duration::from_secs((u64::from(tries) * u64::from(tries) * 2).min(120));
+            // Pushed off by another computer holding this mailbox's key: it has the calls now. Two copies that kept
+            // taking it from each other every two seconds used 19,351 worker requests in one morning (2026-12-22).
+            let pause = if reason == Ended::Replaced {
+                Duration::from_secs(900)
+            } else {
+                Duration::from_secs((u64::from(tries) * u64::from(tries) * 2).min(120))
+            };
             tokio::select! {
                 _ = tokio::time::sleep(pause) => {}
                 _ = self.kick.notified() => tries = 0,
@@ -154,6 +161,8 @@ impl Mailbox {
         if self.send_endpoint(&mut socket).await.is_err() {
             return Ended::Dropped;
         }
+        // The backoff is forgiven only after a minute connected, not on the first answer.
+        let opened = tokio::time::Instant::now();
         let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
         let mut awaiting = false;
         loop {
@@ -161,15 +170,16 @@ impl Mailbox {
                 frame = socket.next() => match frame {
                     Some(Ok(Message::Text(text))) => {
                         awaiting = false;
-                        *tries = 0;
+                        if opened.elapsed() > SETTLED { *tries = 0; }
                         if let Some(call) = self.call_in(text.as_str()) {
                             (self.on_call)(call, self.key.clone());
                         }
                     }
+                    Some(Ok(Message::Close(Some(close)))) if close.reason.as_str() == "replaced" => return Ended::Replaced,
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Ended::Dropped,
                     Some(Ok(_)) => {
                         awaiting = false;
-                        *tries = 0;
+                        if opened.elapsed() > SETTLED { *tries = 0; }
                     }
                 },
                 _ = ping.tick() => {
@@ -205,11 +215,14 @@ impl Mailbox {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Debug)]
 enum Ended {
     Dropped,
     Kicked,
+    Replaced,
 }
+
+const SETTLED: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
 mod tests {

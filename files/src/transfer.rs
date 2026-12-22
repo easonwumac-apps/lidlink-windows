@@ -297,6 +297,15 @@ pub fn send_file(path: PathBuf, send: Box<dyn Fn(Vec<u8>) -> bool + Send>) {
     std::thread::spawn(move || run_send(&path, &*send));
 }
 
+/// Several files one after another on one thread: the phone keeps at most 16 open and drops the rest.
+pub fn send_files(paths: Vec<PathBuf>, send: Box<dyn Fn(Vec<u8>) -> bool + Send>) {
+    std::thread::spawn(move || {
+        for path in &paths {
+            run_send(path, &*send);
+        }
+    });
+}
+
 fn run_send(path: &Path, send: &dyn Fn(Vec<u8>) -> bool) {
     let Ok(mut file) = File::open(path) else { return };
     let mut id: TransferId = lidlink_core::random_bytes();

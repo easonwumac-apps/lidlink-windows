@@ -62,6 +62,10 @@ pub struct UiDevice {
 struct Codes {
     pending: Pairing,
     until: Instant,
+    /// When the code was last on screen or copied: its mailbox is open only within a code's lifetime of that. A new
+    /// code every three minutes opened a new mailbox all day, about 480 worker requests a day per computer (2026-12-22).
+    seen: Option<Instant>,
+    mailbox: bool,
 }
 
 pub struct Host {
@@ -123,7 +127,7 @@ impl Host {
             options,
             store,
             state: Mutex::new(state),
-            codes: Mutex::new(Codes { pending, until: Instant::now() + CODE_LIFETIME }),
+            codes: Mutex::new(Codes { pending, until: Instant::now() + CODE_LIFETIME, seen: None, mailbox: false }),
             psk: Default::default(),
             sessions: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
@@ -173,6 +177,35 @@ impl Host {
         list
     }
 
+    /// The mailboxes to hold: every paired phone's, and the code's only while it can be in use.
+    fn away_pairings(&self) -> Vec<Pairing> {
+        let mut list = self.state.lock().unwrap().devices.clone();
+        let mut codes = self.codes.lock().unwrap();
+        codes.mailbox = self.options.pair_url.is_some() || codes.seen.is_some_and(|seen| seen.elapsed() < CODE_LIFETIME);
+        if codes.mailbox {
+            list.push(codes.pending.clone());
+        }
+        list
+    }
+
+    /// The window shows the code, or it was copied.
+    pub fn code_seen(&self) {
+        let opened = {
+            let mut codes = self.codes.lock().unwrap();
+            codes.seen = Some(Instant::now());
+            !codes.mailbox
+        };
+        if opened {
+            self.away_refresh();
+        }
+    }
+
+    fn away_refresh(&self) {
+        if let Some(away) = self.away.lock().unwrap().as_ref() {
+            away.update(self.away_pairings());
+        }
+    }
+
     fn keys_changed(&self) {
         let mut table = HashMap::new();
         for pairing in self.pairings() {
@@ -182,7 +215,7 @@ impl Host {
         }
         *self.psk.write().unwrap() = table;
         if let Some(away) = self.away.lock().unwrap().as_ref() {
-            away.update(self.pairings());
+            away.update(self.away_pairings());
         }
         self.refresh_ui();
     }
@@ -218,7 +251,7 @@ impl Host {
                 self.store.save(&state);
             }
         }
-        away.update(self.pairings());
+        away.update(self.away_pairings());
         *self.away.lock().unwrap() = Some(away);
         self.refresh_ui();
     }
@@ -296,6 +329,13 @@ impl Host {
                 false
             }
         };
+        let lapsed = {
+            let codes = self.codes.lock().unwrap();
+            codes.mailbox && self.options.pair_url.is_none() && codes.seen.map_or(true, |seen| seen.elapsed() >= CODE_LIFETIME)
+        };
+        if lapsed && !expired {
+            self.away_refresh();
+        }
         if expired {
             self.keys_changed();
         } else {
@@ -615,9 +655,7 @@ impl Host {
                     for s in sessions.iter().filter(|s| {
                         s.device_slot().is_some() && !s.files_app() && s.streaming() && s.clip_kinds() & clip_kinds::FILES != 0
                     }) {
-                        for path in &small {
-                            s.send_file(path.clone());
-                        }
+                        s.send_files(small.clone());
                     }
                 }
                 let large: Vec<_> = large.iter().filter_map(|p| self.files.offer(p)).collect();
@@ -665,9 +703,7 @@ impl Host {
             let paths = lidlink_files::pick_files();
             let sessions: Vec<Arc<Session>> = host.sessions.lock().unwrap().values().filter(|s| s.device_slot().is_some()).cloned().collect();
             for session in sessions {
-                for path in &paths {
-                    session.send_file(path.clone());
-                }
+                session.send_files(paths.clone());
             }
         });
     }

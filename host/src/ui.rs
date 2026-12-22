@@ -440,6 +440,9 @@ unsafe fn activate(window: HWND, hit: Hit) {
         Hit::CopyLink => {
             let state = state();
             copy_link(window, &state.pair_url, state.expires_in);
+            if let Some(host) = HOST.get() {
+                host.code_seen();
+            }
         }
         Hit::OpenAtLogin => {
             crate::autostart::set(!crate::autostart::enabled());
@@ -465,6 +468,9 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
             match wparam.0 {
                 TIMER_REFRESH => {
                     if IsWindowVisible(window).as_bool() {
+                        if let Some(host) = HOST.get() {
+                            host.code_seen();
+                        }
                         with(|u| u.autostart = crate::autostart::enabled());
                         let _ = InvalidateRect(Some(window), None, false);
                     }
