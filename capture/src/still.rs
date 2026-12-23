@@ -17,7 +17,7 @@ use windows::{
             },
             Variant::VARIANT,
         },
-        UI::WindowsAndMessaging::{DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO},
+        UI::WindowsAndMessaging::{DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO},
     },
 };
 
@@ -145,15 +145,38 @@ fn encode(bgra: &[u8], width: u32, height: u32, max_width: u32, quality: f32) ->
         frame.WriteSource(&source, std::ptr::null())?;
         frame.Commit()?;
         encoder.Commit()?;
-        let mut stat = Default::default();
-        stream.Stat(&mut stat, STATFLAG_NONAME)?;
-        stream.Seek(0, STREAM_SEEK_SET, None)?;
-        let mut jpeg = vec![0u8; stat.cbSize as usize];
-        let mut read = 0u32;
-        stream.Read(jpeg.as_mut_ptr().cast(), jpeg.len() as u32, Some(&mut read)).ok()?;
-        jpeg.truncate(read as usize);
-        Ok(jpeg)
+        read_all(&stream)
     }
+}
+
+pub(crate) fn icon_png(icon: HICON) -> windows::core::Result<Vec<u8>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let bitmap = factory.CreateBitmapFromHICON(icon)?;
+        let stream: IStream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null::<GUID>())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or_else(windows::core::Error::empty)?;
+        frame.Initialize(None)?;
+        frame.WriteSource(&bitmap, std::ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()?;
+        read_all(&stream)
+    }
+}
+
+unsafe fn read_all(stream: &IStream) -> windows::core::Result<Vec<u8>> {
+    let mut stat = Default::default();
+    stream.Stat(&mut stat, STATFLAG_NONAME)?;
+    stream.Seek(0, STREAM_SEEK_SET, None)?;
+    let mut bytes = vec![0u8; stat.cbSize as usize];
+    let mut read = 0u32;
+    stream.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut read)).ok()?;
+    bytes.truncate(read as usize);
+    Ok(bytes)
 }
 
 fn still_with(display: u32, max_width: u32, quality: f32, cursor: bool) -> Option<Vec<u8>> {

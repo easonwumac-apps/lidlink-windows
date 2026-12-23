@@ -14,8 +14,11 @@ use windows::{
     },
 };
 
+#[derive(Clone)]
 pub(crate) struct Monitor {
+    pub handle: isize,
     pub id: u32,
+    pub device: String,
     pub rect: Rect,
     pub scale: f64,
     pub main: bool,
@@ -123,7 +126,9 @@ pub(crate) fn monitors() -> Vec<Monitor> {
             _ => device.trim_start_matches(r"\\.\").to_string(),
         };
         found.push(Monitor {
+            handle: handle.0 as isize,
             id: display_id(&device),
+            device,
             rect: Rect { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top },
             scale,
             main: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
@@ -153,11 +158,16 @@ pub fn displays() -> Vec<Display> {
             y: m.rect.y as f64 / m.scale,
             main: m.main,
             built_in: m.built_in,
+            modes: crate::modes::sizes(&m.device),
         })
         .collect()
 }
 
+/// A display's rectangle, or an app's window.
 pub fn display_bounds(id: u32) -> Option<Rect> {
+    if id >= lidlink_core::wire::APP_BASE {
+        return crate::apps::place(id).map(|(rect, _)| rect);
+    }
     monitors().into_iter().find(|m| m.id == id).map(|m| m.rect)
 }
 

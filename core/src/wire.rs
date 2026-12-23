@@ -40,9 +40,11 @@ pub mod frame {
     pub const TEXT_FOCUS: u8 = 32;
     pub const FILES: u8 = 33;
     pub const FILES_REPLY: u8 = 34;
+    pub const APP_ICON: u8 = 38;
     pub const COPIED_OFFER: u8 = 40;
     pub const CLIP_KINDS: u8 = 41;
     pub const REKEY: u8 = 42;
+    pub const DESKTOP: u8 = 43;
 }
 
 pub fn encode(kind: u8, payload: &[u8]) -> Vec<u8> {
@@ -84,6 +86,25 @@ pub struct Display {
     pub main: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_in: Option<bool>,
+    /// The sizes it can be set to, in pixels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<[u32; 2]>,
+}
+
+/// App streams take ids above every display's: this plus the process id.
+pub const APP_BASE: u32 = 0xA000_0000;
+
+/// One app, shown as its frontmost window. The place is on the desktop, in points as displays are.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct App {
+    pub id: u32,
+    pub name: String,
+    /// The program's file name; the phone asks for its icon by it.
+    pub bundle: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +116,9 @@ pub struct Wake {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostInfo {
+    /// Programs with a window on screen, each watched on its own under its id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<App>,
     pub name: String,
     pub model: String,
     pub displays: Vec<Display>,
@@ -176,6 +200,17 @@ pub struct Extend {
     pub height: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<u32>,
+}
+
+/// The desktop size a phone asks of a display while it watches: the pane showing it, in points, or an `exact` size in
+/// pixels. Zero: the PC's own.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Desktop {
+    pub display: u32,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

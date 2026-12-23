@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const KEEP_EVERY: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(10) };
+
 pub struct MediaSender {
     sealer: Sealer,
     v4: Option<Arc<UdpSocket>>,
@@ -79,6 +81,7 @@ impl MediaSender {
                                 drop(path);
                                 eprintln!("media: udp path {from}");
                                 (sender.on_path)(true);
+                                Self::keep(Arc::downgrade(&sender));
                             }
                         }
                     }
@@ -86,6 +89,17 @@ impl MediaSender {
                 .ok()?;
         }
         Some(sender)
+    }
+
+    /// Keeps the path open in the routers on the way while there is nothing to send (one closed it after two minutes,
+    /// and the picture went into nothing, 2026-12-23); the phone answers each.
+    fn keep(sender: std::sync::Weak<MediaSender>) {
+        let _ = std::thread::Builder::new().name("media-keep".into()).spawn(move || loop {
+            std::thread::sleep(KEEP_EVERY);
+            let Some(sender) = sender.upgrade() else { return };
+            let Some((socket, to)) = sender.path.lock().unwrap().clone() else { return };
+            let _ = socket.send_to(&sender.sealer.seal(&Header::signal(Kind::Probe, 0), &[0; 4]), to);
+        });
     }
 
     /// The port a phone can punch toward for an address of this family.
@@ -220,6 +234,31 @@ mod tests {
             }
         });
         address
+    }
+
+    // A router closes a path nobody uses (2026-12-23): with no picture to send, probes keep coming.
+    #[test]
+    fn an_idle_path_is_kept_open() {
+        let key = [9u8; 32];
+        let (tx, rx) = mpsc::channel();
+        let sender = MediaSender::start(&key, true, move |ok| tx.send(ok).unwrap()).unwrap();
+        let phone = UdpSocket::bind("127.0.0.1:0").unwrap();
+        phone.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        sender.connect(vec![phone.local_addr().unwrap()]);
+        let opener = Sealer::new(&key, false).unwrap();
+        let mut buffer = [0u8; 2048];
+        let (n, from) = phone.recv_from(&mut buffer).unwrap();
+        assert!(opener.open(&buffer[..n]).is_some());
+        phone.send_to(&opener.seal(&Header::signal(Kind::Answer, 0), &[0; 4]), from).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(true));
+        // What the search for the path had already sent.
+        phone.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        while phone.recv_from(&mut buffer).is_ok() {}
+        phone.set_read_timeout(Some(KEEP_EVERY * 4)).unwrap();
+        for _ in 0..3 {
+            let (n, _) = phone.recv_from(&mut buffer).expect("nothing kept the path open");
+            assert!(matches!(opener.open(&buffer[..n]), Some((header, _)) if header.kind == Kind::Probe));
+        }
     }
 
     // A phone whose router drops every probe: only its own packet, to the address it was told, can open the path.

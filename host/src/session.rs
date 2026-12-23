@@ -4,6 +4,7 @@
 use crate::host::Host;
 use crate::media::MediaSender;
 use lidlink_away::stun;
+use lidlink_core::media::SHARD_SIZE;
 use lidlink_core::pairing::Pairing;
 use lidlink_core::wire::{self, audio, clip_kinds, frame, AwayAddress, AwayKeys, Hello, InputEvent, MediaFeedback, MediaOffer, MediaPath, Rekey, VideoPacket, Watch};
 use std::collections::HashMap;
@@ -17,7 +18,6 @@ use tokio::sync::mpsc;
 /// Video over the control link is skipped, never queued, while this much is unsent.
 const VIDEO_BACKLOG: usize = 1_500_000;
 /// App streams take ids above every display's.
-const APP_BASE: u32 = 0xA000_0000;
 
 enum Out {
     Frame(Vec<u8>),
@@ -35,6 +35,41 @@ enum Event {
 struct Rate {
     bitrate: i64,
     quickest: f64,
+    /// Until the picture's path is known it goes over the link itself: at the full rate a slow line queued seconds of
+    /// it, with every answer behind (first picture after 10 s at 3 Mbit/s, 2026-12-24).
+    searching: bool,
+    heard: std::time::Instant,
+}
+
+impl Rate {
+    fn share(&self, displays: usize) -> u32 {
+        let bitrate = if self.searching { self.bitrate.min(4_000_000) } else { self.bitrate };
+        (bitrate / displays.max(1) as i64) as u32
+    }
+
+    /// Lower fast when frames are lost, raise slowly while they all arrive (the Mac's rule).
+    fn adapt(&mut self, feedback: &MediaFeedback, ceiling: i64, elapsed: f64) {
+        let total = feedback.received + feedback.lost;
+        let loss = if total > 0 { feedback.lost as f64 / total as f64 } else { 0.0 };
+        if feedback.frames > 0 {
+            self.quickest = self.quickest.min(feedback.spread);
+        }
+        let queueing = feedback.frames > 0 && feedback.spread > (self.quickest * 2.0).max(self.quickest + 15.0);
+        let rate = |shards: i64| (shards * SHARD_SIZE as i64 * 8) as f64 / elapsed.max(0.2);
+        let bitrate = self.bitrate as f64;
+        self.bitrate = if feedback.dropped > 0 && loss > 0.1 && rate(total) > bitrate / 2.0 {
+            // Far over what the line carries: straight to what came through.
+            ((bitrate * 0.7).min(rate(feedback.received) * 0.8) as i64).max(1_500_000)
+        } else if feedback.dropped > 0 || loss > 0.02 {
+            ((bitrate * 0.7) as i64).max(1_500_000)
+        } else if queueing {
+            ((bitrate * 0.85) as i64).max(1_500_000)
+        } else if loss < 0.005 && feedback.frames > 0 {
+            ((bitrate * 1.05) as i64).min(ceiling)
+        } else {
+            self.bitrate
+        };
+    }
 }
 
 pub struct Session {
@@ -48,6 +83,8 @@ pub struct Session {
     remote: Option<SocketAddr>,
     local: Option<SocketAddr>,
     device: Mutex<Option<Pairing>>,
+    /// The name the phone gave.
+    phone: Mutex<String>,
     files_app: AtomicBool,
     generation: Mutex<i64>,
     clip_kinds: AtomicU8,
@@ -59,6 +96,7 @@ pub struct Session {
     restarts: Mutex<HashMap<u32, u32>>,
     sound: Mutex<Option<lidlink_audio::AudioCapture>>,
     curtain: AtomicBool,
+    desktop: Mutex<Option<(u64, wire::Desktop)>>,
     shooting: Arc<AtomicBool>,
 }
 
@@ -82,17 +120,19 @@ impl Session {
             remote,
             local,
             device: Mutex::new(None),
+            phone: Mutex::new(String::new()),
             files_app: AtomicBool::new(false),
             generation: Mutex::new(0),
             clip_kinds: AtomicU8::new(clip_kinds::STANDARD | clip_kinds::FILES),
             watch: Mutex::new(None),
-            rate: Mutex::new(Rate { bitrate: 20_000_000, quickest: f64::INFINITY }),
+            rate: Mutex::new(Rate { bitrate: 20_000_000, quickest: f64::INFINITY, searching: false, heard: std::time::Instant::now() }),
             udp: AtomicBool::new(false),
             media: Mutex::new(None),
             streams: Mutex::new(HashMap::new()),
             restarts: Mutex::new(HashMap::new()),
             sound: Mutex::new(None),
             curtain: AtomicBool::new(false),
+            desktop: Mutex::new(None),
             shooting: Arc::new(AtomicBool::new(false)),
         });
         host.add_session(session.clone());
@@ -131,6 +171,13 @@ impl Session {
         self.curtain.load(Ordering::Relaxed)
     }
 
+    /// The desktop size this phone wants and when it asked; None while it doesn't watch that display.
+    pub fn desktop(&self) -> Option<(u64, wire::Desktop)> {
+        let asked = (*self.desktop.lock().unwrap())?;
+        let watching = self.watch.lock().unwrap().as_ref().is_some_and(|w| w.displays.contains(&asked.1.display));
+        watching.then_some(asked)
+    }
+
     pub fn clear_curtain(&self) {
         self.curtain.store(false, Ordering::Relaxed);
     }
@@ -142,6 +189,10 @@ impl Session {
 
     pub fn streaming(&self) -> bool {
         !self.streams.lock().unwrap().is_empty()
+    }
+
+    pub fn phone(&self) -> String {
+        self.phone.lock().unwrap().clone()
     }
 
     pub fn files_app(&self) -> bool {
@@ -215,6 +266,12 @@ impl Session {
                     host.watching_changed();
                 }
             }
+            frame::DESKTOP => {
+                if let Ok(desktop) = serde_json::from_slice::<wire::Desktop>(&data) {
+                    *self.desktop.lock().unwrap() = Some((host.next_session_id(), desktop));
+                    host.update_desktop();
+                }
+            }
             frame::INPUT => {
                 if let Some(event) = InputEvent::decode(&data) {
                     host.input(&event);
@@ -285,6 +342,15 @@ impl Session {
                     }
                 }
             }
+            frame::APP_ICON => {
+                let session = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    let Some(file) = std::str::from_utf8(&data).ok().filter(|f| !f.is_empty() && f.len() < 200) else { return };
+                    if let Some(png) = lidlink_capture::icon(file) {
+                        session.send(frame::APP_ICON, &[&[file.len() as u8], file.as_bytes(), &png].concat());
+                    }
+                });
+            }
             frame::FEEDBACK => {
                 if let Ok(feedback) = serde_json::from_slice::<MediaFeedback>(&data) {
                     self.adapt(feedback);
@@ -343,6 +409,7 @@ impl Session {
         let files = hello.files == Some(true);
         self.files_app.store(files, Ordering::Relaxed);
         let phone: String = hello.name.chars().take(60).collect();
+        *self.phone.lock().unwrap() = phone.clone();
         *self.device.lock().unwrap() = Some(pairing.clone());
         eprintln!("session {}: hello from {} ({})", self.id, pairing.device, phone);
         host.replace_older(self);
@@ -365,18 +432,17 @@ impl Session {
         let fps = watch.fps.clamp(15, 120) as u32;
         let max_width = watch.max_width.clamp(640, 7680) as u32;
         let ceiling = watch.bitrate.clamp(1_000_000, 150_000_000);
-        let displays: Vec<u32> = watch.displays.iter().copied().filter(|&d| d < APP_BASE).take(8).collect();
+        let displays: Vec<u32> = watch.displays.iter().copied().take(8).collect();
         let audio_on = watch.audio == Some(true) && !displays.is_empty();
         let previous = self.watch.lock().unwrap().replace(Watch { displays: displays.clone(), max_width: max_width as i64, fps: fps as i64, bitrate: ceiling, audio: Some(audio_on), quiet_mac: watch.quiet_mac, pcm: watch.pcm });
         self.apply_audio(audio_on);
-        let bitrate = {
+        let share = {
             let mut rate = self.rate.lock().unwrap();
             if previous.as_ref().map(|p| p.bitrate) != Some(ceiling) {
                 rate.bitrate = ceiling.min(if self.away { 8_000_000 } else { 25_000_000 });
             }
-            rate.bitrate
+            rate.share(displays.len())
         };
-        let share = (bitrate / displays.len().max(1) as i64) as u32;
         let stale: Vec<crate::desktop_link::Stream> = {
             let mut streams = self.streams.lock().unwrap();
             let gone: Vec<u32> = streams.keys().copied().filter(|d| !displays.contains(d)).collect();
@@ -437,10 +503,11 @@ impl Session {
                 self.send_json(frame::INFO, &host.info());
             }
         }
-        let wait = if count > 3 { 5 } else { 2 * count as u64 };
+        // A display that was off refuses the first try while it wakes.
+        let wait = if count > 3 { 5000 } else { 500 * count as u64 };
         let events = self.events.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(wait)).await;
+            tokio::time::sleep(Duration::from_millis(wait)).await;
             let _ = events.send(Event::Retry(display));
         });
     }
@@ -456,7 +523,7 @@ impl Session {
                 let watch = self.watch.lock().unwrap().clone();
                 if let Some(watch) = watch {
                     if watch.displays.contains(&display) && !self.streams.lock().unwrap().contains_key(&display) {
-                        let share = (self.rate.lock().unwrap().bitrate / watch.displays.len().max(1) as i64) as u32;
+                        let share = self.rate.lock().unwrap().share(watch.displays.len());
                         self.start_stream(display, watch.max_width as u32, watch.fps as u32, share);
                     }
                 }
@@ -494,15 +561,21 @@ impl Session {
             old.stop();
         }
         self.udp.store(false, Ordering::Relaxed);
+        self.rate.lock().unwrap().searching = true;
+        self.share_rate();
         let weak = Arc::downgrade(self);
         let Some(sender) = MediaSender::start(&offer.key, loopback, move |ok| {
             let Some(session) = weak.upgrade() else { return };
             session.udp.store(ok, Ordering::Relaxed);
+            session.rate.lock().unwrap().searching = false;
+            session.share_rate();
             session.send_json(frame::MEDIA_PATH, &MediaPath { udp: ok, port: None, address: None });
             for stream in session.streams.lock().unwrap().values() {
                 stream.request_keyframe();
             }
         }) else {
+            self.rate.lock().unwrap().searching = false;
+            self.share_rate();
             return;
         };
         let mut candidates: Vec<SocketAddr> = Vec::new();
@@ -543,30 +616,22 @@ impl Session {
         }
     }
 
-    /// Lower the bitrate fast when frames are lost, raise it slowly while they all arrive (the Mac's rule).
     fn adapt(&self, feedback: MediaFeedback) {
         let Some(ceiling) = self.watch.lock().unwrap().as_ref().map(|w| w.bitrate) else { return };
-        let total = feedback.received + feedback.lost;
-        let loss = if total > 0 { feedback.lost as f64 / total as f64 } else { 0.0 };
-        let share = {
+        {
             let mut rate = self.rate.lock().unwrap();
-            if feedback.frames > 0 {
-                rate.quickest = rate.quickest.min(feedback.spread);
-            }
-            let queueing = feedback.frames > 0 && feedback.spread > (rate.quickest * 2.0).max(rate.quickest + 15.0);
-            if feedback.dropped > 0 || loss > 0.02 {
-                rate.bitrate = ((rate.bitrate as f64 * 0.7) as i64).max(1_500_000);
-            } else if queueing {
-                rate.bitrate = ((rate.bitrate as f64 * 0.85) as i64).max(1_500_000);
-            } else if loss < 0.005 && feedback.frames > 0 {
-                rate.bitrate = ((rate.bitrate as f64 * 1.05) as i64).min(ceiling);
-            }
-            rate.bitrate
-        };
+            let elapsed = rate.heard.elapsed().as_secs_f64();
+            rate.heard = std::time::Instant::now();
+            rate.adapt(&feedback, ceiling, elapsed);
+        }
+        self.share_rate();
+    }
+
+    fn share_rate(&self) {
         let streams = self.streams.lock().unwrap();
-        let each = (share / streams.len().max(1) as i64) as u32;
+        let share = self.rate.lock().unwrap().share(streams.len());
         for stream in streams.values() {
-            stream.set_bitrate(each);
+            stream.set_bitrate(share);
         }
     }
 
@@ -627,4 +692,23 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut writer: W, mut out: mpsc::Unbound
         }
     }
     let _ = writer.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 25 Mbit/s into a 3 Mbit/s line: down to what arrives in one step, not seven; a little loss only trims it.
+    #[test]
+    fn a_flooded_line_goes_straight_to_what_it_carries() {
+        let mut rate = Rate { bitrate: 25_000_000, quickest: f64::INFINITY, searching: true, heard: std::time::Instant::now() };
+        assert_eq!(rate.share(2), 2_000_000);
+        rate.searching = false;
+        let flooded = MediaFeedback { received: 85, lost: 620, repaired: 0, frames: 1, dropped: 14, spread: 40.0 };
+        rate.adapt(&flooded, 25_000_000, 0.25);
+        assert_eq!(rate.bitrate, 2_393_600);
+        rate.bitrate = 25_000_000;
+        rate.adapt(&MediaFeedback { received: 700, lost: 20, repaired: 20, frames: 15, dropped: 0, spread: 5.0 }, 25_000_000, 0.25);
+        assert_eq!(rate.bitrate, 17_500_000);
+    }
 }

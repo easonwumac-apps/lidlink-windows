@@ -12,6 +12,9 @@ sound, share the clipboard and send files either way, at home or away.
 
 - Every connected display, streamed with the GPU's hardware encoder (HEVC, or H.264 where HEVC is not available; on a
   PC or virtual machine without one, H.264 on the processor)
+- One app's window by itself instead of the whole desktop
+- Adaptive resolution: the desktop, or the one app's window, takes the shape of your screen or a size you pick, and goes
+  back when you leave
 - Mouse, trackpad scrolling and zoom, keyboard, typed text, Apple Pencil; the phone's keyboard comes up when a text
   field on the PC has focus
 - The PC's sound
@@ -38,7 +41,8 @@ the menus of the app in front, the assistant, and the sign-in screen after the P
 | Control (⌃)            | Windows   |
 | Option (⌥)             | Alt       |
 
-So ⌘C copies and ⌘V pastes, as on a Mac.
+So ⌘C copies and ⌘V pastes, as on a Mac. With a real keyboard, ⌃ is Ctrl too, and ⌘ can be the Windows
+key instead: choose it in the computer's settings in the app.
 
 ## Use it
 

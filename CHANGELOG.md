@@ -2,6 +2,43 @@
 
 What changed in each version of Lidlink for Windows, newest first. 每一版的英文說明之後附有中文。
 
+## 0.1.7 - 2026-12-24
+
+The PC's desktop can take the shape of the screen you view it on, and one app can be shown by itself.
+
+### New
+
+- Adaptive Resolution: while you view the PC, its desktop switches to the supported resolution nearest to your screen or window. You can also pick a resolution yourself. Turn it on in the Lidlink app, in the computer's settings; it is off until you do. This needs version 1.0.3 or later of the app.
+
+- One app at a time: show just one app's window instead of the whole desktop. Its window can take the shape of your screen or a size you pick. This also needs version 1.0.3 or later of the app.
+
+### Fixed
+
+- Shortcuts such as Ctrl+A could arrive as a plain letter in some apps, and text typed into Notepad on Windows 11 comes out wrong less often.
+- On a slow connection the first picture comes several seconds sooner.
+- Two devices can watch the same screen of the PC at once. Before, the second one stayed black.
+- One pairing link used on two devices no longer makes them disconnect each other.
+- Viewing the PC a few minutes after connecting from outside could wait for the first picture forever. The picture's path now stays open.
+- With the PC's screen off, the first picture comes about a second sooner.
+
+### Good to know
+
+- The PC's own monitor changes too. Its resolution, or the app window's size, comes back about ten seconds after you leave. The resolution also comes back if Lidlink stops unexpectedly.
+
+### 中文
+
+PC 的桌面可以配合你觀看的螢幕調整，也可以只顯示一個 App。
+
+- **新功能**：自適應解析度。連線觀看時，PC 會切換到最接近你的螢幕或視窗的解析度，也可以自己挑選。請在 Lidlink App 的電腦設定裡開啟，預設是關閉的。App 需要 1.0.3 或更新的版本。
+- **新功能**：單一 App 顯示。可以只看一個 App 的視窗，不必看整個桌面；視窗大小可以配合你的螢幕，也可以自己挑選。App 同樣需要 1.0.3 或更新的版本。
+- **修正**：在部分 App 按 Ctrl+A 這類快捷鍵時，有時只會打出字母；在 Windows 11 的記事本輸入文字也較少出錯。
+- **修正**：網路較慢時，第一個畫面會快好幾秒出現。
+- **修正**：兩台裝置可以同時看 PC 的同一個螢幕。以前第二台會一直黑畫面。
+- **修正**：同一個配對連結用在兩台裝置上時，不會再互相把對方斷線。
+- **修正**：從外面連上 PC 幾分鐘後才打開畫面時，有時會一直等不到第一個畫面。現在畫面的通道會保持暢通。
+- **修正**：PC 的螢幕關著時，第一個畫面會快大約一秒出現。
+- **請留意**：PC 自己的螢幕也會跟著改變。離開後約十秒會恢復原本的解析度或視窗大小；Lidlink 意外停止時，解析度也會恢復。
+
 ## 0.1.6 - 2026-12-23
 
 Lock the PC from your phone, and send many files at once without losing any.

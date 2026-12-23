@@ -178,7 +178,7 @@ impl Client {
                 }
             }
         });
-        let input = input_thread();
+        let input = input_thread(true);
         loop {
             let mut head = [0u8; 5];
             if reader.read_exact(&mut head).await.is_err() {
@@ -286,12 +286,14 @@ impl Client {
 
 /// Input goes through one thread that moves to whichever desktop gets input before each event. `None` lets go of
 /// every held key and button.
-fn input_thread() -> mpsc::Sender<Option<InputEvent>> {
+pub fn input_thread(follow_desktop: bool) -> mpsc::Sender<Option<InputEvent>> {
     let (tx, rx) = mpsc::channel::<Option<InputEvent>>();
     std::thread::spawn(move || {
         let mut injector = lidlink_input::Injector::new(Box::new(lidlink_capture::display_bounds));
         while let Ok(event) = rx.recv() {
-            lidlink_capture::attach_input_desktop();
+            if follow_desktop {
+                lidlink_capture::attach_input_desktop();
+            }
             match event {
                 Some(event) => injector.handle(&event),
                 None => injector.release_all(),

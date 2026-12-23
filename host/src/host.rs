@@ -79,13 +79,17 @@ pub struct Host {
     sessions: Mutex<HashMap<u64, Arc<Session>>>,
     next_session: AtomicU64,
     pub port: AtomicU16,
-    injector: Mutex<Option<lidlink_input::Injector>>,
+    /// Keys are paced, so they go in on a thread of their own.
+    injector: Mutex<Option<std::sync::mpsc::Sender<Option<lidlink_core::wire::InputEvent>>>>,
+    /// The apps last told to the phones.
+    apps: Mutex<Vec<lidlink_core::wire::App>>,
     cursor: Mutex<Option<lidlink_input::CursorWatch>>,
     clipboard: Mutex<Option<Arc<lidlink_audio::Clipboard>>>,
     text_focus: Mutex<Option<lidlink_input::TextFocus>>,
     thumbnails: Mutex<Option<crate::thumbnails::Thumbnails>>,
     awake: crate::power::KeepAwake,
     curtain: Mutex<crate::curtain::Curtain>,
+    desktop: Mutex<lidlink_capture::DesktopSizes>,
     pub files: Arc<lidlink_files::FileService>,
     pub received: lidlink_files::FileReceiver,
     pub away: Mutex<Option<lidlink_away::Away>>,
@@ -120,7 +124,7 @@ impl Host {
                 let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
             }
         }));
-        let injector = (!options.dry_input).then(|| lidlink_input::Injector::new(Box::new(lidlink_capture::display_bounds)));
+        let injector = (!options.dry_input).then(|| crate::helper::input_thread(false));
         let host = Arc::new(Host {
             id,
             name,
@@ -133,12 +137,14 @@ impl Host {
             next_session: AtomicU64::new(1),
             port: AtomicU16::new(0),
             injector: Mutex::new(injector),
+            apps: Mutex::new(Vec::new()),
             cursor: Mutex::new(None),
             clipboard: Mutex::new(None),
             text_focus: Mutex::new(None),
             thumbnails: Mutex::new(None),
             awake: crate::power::KeepAwake::new(),
             curtain: Mutex::new(crate::curtain::Curtain::new()),
+            desktop: Default::default(),
             files: Arc::new(lidlink_files::FileService::new()),
             received,
             away: Mutex::new(None),
@@ -239,6 +245,7 @@ impl Host {
     /// Before quitting: the router's port mapping is given back and held keys are let go.
     pub fn shutdown(&self) {
         self.curtain.lock().unwrap().set(false);
+        self.desktop.lock().unwrap().restore_all();
         drop(self.away.lock().unwrap().take());
         self.release_input();
     }
@@ -314,7 +321,11 @@ impl Host {
     }
 
     /// Once a second: a code past its lifetime is replaced.
-    pub fn tick(&self) {
+    pub fn tick(self: &Arc<Self>) {
+        self.apps_changed();
+        if self.desktop_pending() {
+            self.update_desktop();
+        }
         let learned = self.away.lock().unwrap().as_ref().map(|a| a.take_learned()).unwrap_or_default();
         for (device, fingerprint) in learned {
             self.set_fingerprint(&device, &fingerprint);
@@ -425,6 +436,7 @@ impl Host {
             name: self.name.clone(),
             model: "Windows PC".into(),
             displays: lidlink_capture::displays(),
+            apps: if self.options.dry_input { Vec::new() } else { lidlink_capture::apps() },
             can_capture: true,
             can_control: true,
             build: BUILD,
@@ -518,12 +530,14 @@ impl Host {
     pub fn replace_older(&self, session: &Arc<Session>) {
         let slot = session.device_slot();
         let files = session.files_app();
+        // One pairing link used on two devices: they closed each other's link many times a second, for good (2026-12-24).
+        let phone = session.phone();
         let old: Vec<Arc<Session>> = self
             .sessions
             .lock()
             .unwrap()
             .values()
-            .filter(|s| s.id != session.id && s.device_slot() == slot && s.files_app() == files)
+            .filter(|s| s.id != session.id && s.device_slot() == slot && s.files_app() == files && s.phone() == phone)
             .cloned()
             .collect();
         for s in old {
@@ -572,6 +586,52 @@ impl Host {
         }
         drop(curtain);
         self.refresh_ui();
+    }
+
+    /// Sets each display to the size the last phone asked for, and back once no phone wants it. Off the link's thread:
+    /// a mode change takes a second or two.
+    pub fn update_desktop(self: &Arc<Self>) {
+        if self.options.dry_input {
+            return;
+        }
+        let host = self.clone();
+        std::thread::spawn(move || {
+            let mut sizes = host.desktop.lock().unwrap();
+            // Read after the lock is held, so the last request wins whichever thread comes first.
+            let mut asked: Vec<_> = host.sessions.lock().unwrap().values().filter(|s| s.device_slot().is_some()).filter_map(|s| s.desktop()).collect();
+            asked.sort_by_key(|(at, _)| *at);
+            let wanted = asked.into_iter().map(|(_, d)| (d.display, d)).collect();
+            let changed = sizes.apply(&wanted);
+            drop(sizes);
+            if changed {
+                if let Ok(json) = serde_json::to_vec(&host.info()) {
+                    host.broadcast(frame::INFO, &json);
+                }
+            }
+        });
+    }
+
+    /// Tells the phones when an app's window opened, closed or moved, while one is linked.
+    fn apps_changed(self: &Arc<Self>) {
+        if self.options.dry_input || !self.sessions.lock().unwrap().values().any(|s| s.device_slot().is_some() && !s.files_app()) {
+            return;
+        }
+        let host = self.clone();
+        std::thread::spawn(move || {
+            let Ok(mut last) = host.apps.try_lock() else { return };
+            let now = lidlink_capture::apps();
+            if *last != now {
+                *last = now;
+                if let Ok(json) = serde_json::to_vec(&host.info()) {
+                    host.broadcast(frame::INFO, &json);
+                }
+            }
+        });
+    }
+
+    /// A size set for a phone that has left still waits to be undone.
+    fn desktop_pending(&self) -> bool {
+        self.desktop.try_lock().is_ok_and(|sizes| sizes.is_changed())
     }
 
     pub fn curtain_up(&self) -> bool {
@@ -624,16 +684,24 @@ impl Host {
     fn release_input(&self) {
         crate::desktop_link::release();
         if let Some(injector) = self.injector.lock().unwrap().as_mut() {
-            injector.release_all();
+            let _ = injector.send(None);
         }
     }
 
     pub fn input(&self, event: &lidlink_core::wire::InputEvent) {
+        // Another window came over the app on show: the click is meant for the app.
+        if let lidlink_core::wire::InputEvent::Button { display, down: true, .. } = event {
+            if *display >= lidlink_core::wire::APP_BASE && !self.options.dry_input {
+                lidlink_capture::raise(*display);
+            }
+        }
         if !self.options.dry_input && crate::desktop_link::input(event) {
             return;
         }
         match self.injector.lock().unwrap().as_mut() {
-            Some(injector) => injector.handle(event),
+            Some(injector) => {
+                let _ = injector.send(Some(event.clone()));
+            }
             None => {
                 if !matches!(event, lidlink_core::wire::InputEvent::Move { .. }) {
                     eprintln!("input: {event:?}");

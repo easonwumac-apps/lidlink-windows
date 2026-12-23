@@ -31,6 +31,8 @@ async fn main() {
     let mut port = 47999u16;
     let mut url = String::new();
     let mut seconds = 8u64;
+    // `--app notepad.exe`: that app's window instead of the first display.
+    let mut app = String::new();
     // `--send 4:22:01`: at 4 s, frame 22 with payload 01 (hex; empty for none).
     let mut sends: Vec<(f64, u8, Vec<u8>)> = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -39,6 +41,7 @@ async fn main() {
             "--port" => port = args.next().unwrap().parse().unwrap(),
             "--pair-url" => url = args.next().unwrap(),
             "--seconds" => seconds = args.next().unwrap().parse().unwrap(),
+            "--app" => app = args.next().unwrap(),
             "--send" => {
                 let spec = args.next().unwrap();
                 let mut parts = spec.splitn(3, ':');
@@ -189,16 +192,28 @@ async fn main() {
             frame::INFO => {
                 let parsed: HostInfo = serde_json::from_slice(&body).expect("host info json");
                 println!("info: {} / {} / displays {:?}", parsed.name, parsed.model, parsed.displays.iter().map(|d| (d.id, d.width, d.height, d.scale)).collect::<Vec<_>>());
+                for a in &parsed.apps {
+                    println!("app: {} / {} / {} at {},{} {}x{}", a.id, a.name, a.bundle, a.x, a.y, a.width, a.height);
+                }
                 info = Some(parsed);
                 if !watched {
                     watched = true;
                     let offer = MediaOffer { port: udp.local_addr().unwrap().port(), local: vec!["127.0.0.1".into()], address: None, key: key.to_vec() };
                     send(frame::MEDIA, &serde_json::to_vec(&offer).unwrap());
                     let first = info.as_ref().unwrap().displays.first().map(|d| d.id).unwrap_or(0);
+                    let first = match info.as_ref().unwrap().apps.iter().find(|a| a.bundle.eq_ignore_ascii_case(&app)) {
+                        Some(a) => {
+                            send(frame::APP_ICON, a.bundle.as_bytes());
+                            a.id
+                        }
+                        None if app.is_empty() => first,
+                        None => panic!("no window of {app}"),
+                    };
                     let watch = Watch { displays: vec![first], max_width: 1280, fps: 60, bitrate: 8_000_000, audio: Some(true), quiet_mac: None, pcm: Some(true) };
                     send(frame::WATCH, &serde_json::to_vec(&watch).unwrap());
                 }
             }
+            frame::APP_ICON => println!("icon: {} bytes, png {}", body.len(), body[1 + body[0] as usize..].starts_with(b"\x89PNG")),
             frame::MEDIA_PATH => {
                 let path: MediaPath = serde_json::from_slice(&body).expect("media path json");
                 println!("media path: {}", String::from_utf8_lossy(&body));

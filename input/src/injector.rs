@@ -24,8 +24,9 @@ const WHEEL_DELTA: f32 = 120.0;
 const WHEEL_PER_POINT: f32 = WHEEL_DELTA / POINTS_PER_NOTCH;
 /// Wheel units for a magnify amount of 1.0 (a doubling): one notch of Ctrl + wheel is about 10% in most apps.
 const ZOOM_WHEEL_PER_UNIT: f32 = WHEEL_DELTA * 10.0;
-/// SendInput events per call; a text chunk is cut between characters well inside it.
-const TEXT_CHUNK_UNITS: usize = 16;
+/// Between characters, and after a key: Windows 11's Notepad reads the character and Ctrl late, so keys sent in one burst
+/// came out wrong ("123" as "333", Ctrl+A as "a"; windows11, 2026-12-23, where 5 ms was enough).
+const KEY_PAUSE: std::time::Duration = std::time::Duration::from_millis(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MouseAction {
@@ -216,12 +217,17 @@ impl Injector {
     pub fn handle(&mut self, event: &InputEvent) {
         match event {
             InputEvent::Text(text) => {
-                for chunk in text_batches(text) {
-                    send(&chunk);
+                for character in text_batches(text) {
+                    send(&character);
+                    std::thread::sleep(KEY_PAUSE);
                 }
             }
             InputEvent::Pen { display, x, y, pressure, tilt_x, tilt_y, stroke } => {
                 self.pen_event(*display, *x, *y, *pressure, *tilt_x, *tilt_y, *stroke)
+            }
+            InputEvent::Key { .. } => {
+                send(&self.build(event));
+                std::thread::sleep(KEY_PAUSE);
             }
             _ => send(&self.build(event)),
         }
@@ -433,21 +439,16 @@ pub(crate) fn pen_info(at: (i32, i32), pressure: f32, tilt_x: f32, tilt_y: f32, 
     POINTER_TYPE_INFO { r#type: PT_PEN, Anonymous: POINTER_TYPE_INFO_0 { penInfo: pen } }
 }
 
-/// Key events for the text, cut between characters so a surrogate pair is never split across calls.
+/// Key events for the text, a character at a time (a surrogate pair stays together).
 pub(crate) fn text_batches(text: &str) -> Vec<Vec<Op>> {
     let mut batches: Vec<Vec<Op>> = Vec::new();
-    let mut units = 0;
     for ch in text.chars() {
         let mut buf = [0u16; 2];
         let encoded = ch.encode_utf16(&mut buf);
-        if batches.is_empty() || units + encoded.len() > TEXT_CHUNK_UNITS {
-            batches.push(Vec::new());
-            units = 0;
-        }
-        let batch = batches.last_mut().unwrap();
         if ch == '\r' {
             continue;
         }
+        let mut batch = Vec::new();
         if ch == '\n' {
             // A bare Unicode 0x0A is ignored by most controls; Return types a line break.
             batch.push(Op::Key { key: Key::Scan(0x1C), down: true });
@@ -458,7 +459,7 @@ pub(crate) fn text_batches(text: &str) -> Vec<Vec<Op>> {
                 batch.push(Op::Unicode { unit, down: false });
             }
         }
-        units += encoded.len();
+        batches.push(batch);
     }
     batches
 }
@@ -618,15 +619,12 @@ mod tests {
     }
 
     #[test]
-    fn text_sends_surrogate_pairs_in_order_and_chunks_between_characters() {
+    fn text_goes_a_character_at_a_time_with_surrogate_pairs_together() {
         let batches = text_batches("a\u{1F600}");
-        assert_eq!(batches.len(), 1);
-        let units: Vec<(u16, bool)> = batches[0].iter().map(|op| match op { Op::Unicode { unit, down } => (*unit, *down), _ => panic!() }).collect();
+        assert_eq!(batches.len(), 2);
+        let units: Vec<(u16, bool)> = batches.iter().flatten().map(|op| match op { Op::Unicode { unit, down } => (*unit, *down), _ => panic!() }).collect();
         assert_eq!(units, vec![(0x61, true), (0x61, false), (0xD83D, true), (0xD83D, false), (0xDE00, true), (0xDE00, false)]);
-        let long = format!("{}\u{1F600}", "a".repeat(15));
-        let batches = text_batches(&long);
-        assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![30, 4]);
-        assert_eq!(text_batches("x\r\ny")[0][2], k(Key::Scan(0x1C), true));
+        assert_eq!(text_batches("x\r\ny")[1][0], k(Key::Scan(0x1C), true));
     }
 
     #[test]

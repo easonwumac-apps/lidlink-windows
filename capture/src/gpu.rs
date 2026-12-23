@@ -11,7 +11,7 @@ use std::{
 use windows::{
     core::Interface,
     Win32::{
-        Foundation::{HMODULE, LUID, RECT, S_OK},
+        Foundation::{E_INVALIDARG, HMODULE, LUID, RECT, S_OK},
         Graphics::{
             Direct3D::*,
             Direct3D11::*,
@@ -25,6 +25,7 @@ use crate::{
     cpu::Scaler,
     encoder::log,
     monitors::{display_id, wide_to_string},
+    region::Region,
 };
 
 pub(crate) enum Acquired {
@@ -44,13 +45,18 @@ pub(crate) struct Capture {
     pub device: ID3D11Device,
     pub luid: LUID,
     context: ID3D11DeviceContext,
-    duplication: IDXGIOutputDuplication,
+    source: Source,
     pub target: (u32, u32),
     /// The latest desktop image, on `device`.
     latest: ID3D11Texture2D,
     shared: Option<Shared>,
     path: Path,
     pub have_frame: bool,
+}
+
+enum Source {
+    Screen(IDXGIOutputDuplication),
+    App(Region),
 }
 
 /// Duplication on a device of its own: waiting for a new image holds that device's lock, and an encoder that shared
@@ -141,6 +147,12 @@ fn textures_suit(vendor: u32) -> bool {
     }
 }
 
+fn region(id: u32, device: &ID3D11Device) -> Result<(Source, (u32, u32)), String> {
+    let region = Region::open(id, device)?;
+    let size = (region.rect.width as u32, region.rect.height as u32);
+    Ok((Source::App(region), size))
+}
+
 fn create_device(adapter: &IDXGIAdapter, flags: D3D11_CREATE_DEVICE_FLAG, levels: &[D3D_FEATURE_LEVEL]) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let (mut device, mut context) = (None, None);
     unsafe {
@@ -196,7 +208,12 @@ impl Video {
 impl Capture {
     /// `textures`: may hand the encoder textures, where that is known to be faster; see `takes_textures`.
     pub fn open(display: u32, max_width: u32, fps: u32, textures: bool) -> Result<Capture, String> {
-        let (adapter, output) = find_output(display).ok_or("display not found")?;
+        let app = if display >= lidlink_core::wire::APP_BASE {
+            Some(crate::apps::place(display).ok_or("the app has no window on screen")?)
+        } else {
+            None
+        };
+        let (adapter, output) = find_output(app.as_ref().map_or(display, |(_, m)| m.id)).ok_or("display not found")?;
         unsafe {
             let desc = adapter.GetDesc1().map_err(|e| e.to_string())?;
             let luid = desc.AdapterLuid;
@@ -228,17 +245,28 @@ impl Capture {
                 let _ = mt.SetMultithreadProtected(true);
             }
 
-            let separate = if textures && !force_cpu() && textures_suit(desc.VendorId) {
+            let separate = if app.is_none() && textures && !force_cpu() && textures_suit(desc.VendorId) {
                 create_device(&base, cpu_flags, &[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]).ok()
             } else {
                 None
             };
-            let output1: IDXGIOutput1 = output.cast().map_err(|e| e.to_string())?;
-            let duplication = output1
-                .DuplicateOutput(separate.as_ref().map_or(&device, |(d, _)| d))
-                .map_err(|e| format!("duplicate output: {e}"))?;
-            let mode = duplication.GetDesc().ModeDesc;
-            let source = (mode.Width, mode.Height);
+            let (from, source) = match app {
+                Some(_) => region(display, &device)?,
+                None => {
+                    let output1: IDXGIOutput1 = output.cast().map_err(|e| e.to_string())?;
+                    match output1.DuplicateOutput(separate.as_ref().map_or(&device, |(d, _)| d)) {
+                        Ok(duplication) => {
+                            let mode = duplication.GetDesc().ModeDesc;
+                            (Source::Screen(duplication), (mode.Width, mode.Height))
+                        }
+                        // Another phone watches this screen, and a program can duplicate it only once: the second one's
+                        // picture stayed black (windows11, 2026-12-24).
+                        Err(e) if e.code() == E_INVALIDARG && separate.is_some() => return Self::open(display, max_width, fps, false),
+                        Err(e) if e.code() == E_INVALIDARG => region(display, &device)?,
+                        Err(e) => return Err(format!("duplicate output: {e}")),
+                    }
+                }
+            };
             let target = target_size(source, max_width);
 
             let mut shared = None;
@@ -258,7 +286,7 @@ impl Capture {
                     Err(e) if two_devices => {
                         log(e);
                         // Dropped first: an output can be duplicated once at a time.
-                        drop(duplication);
+                        drop(from);
                         return Self::open(display, max_width, fps, false);
                     }
                     Err(e) => {
@@ -297,7 +325,7 @@ impl Capture {
                 }
             }
 
-            Ok(Capture { device, luid, context, duplication, target, latest, shared, path, have_frame: false })
+            Ok(Capture { device, luid, context, source: from, target, latest, shared, path, have_frame: false })
         }
     }
 
@@ -312,10 +340,18 @@ impl Capture {
 
     /// Waits up to `timeout_ms` for a new desktop image and keeps it as the latest one.
     pub fn acquire(&mut self, timeout_ms: u32) -> Result<Acquired, CaptureError> {
+        let duplication = match &mut self.source {
+            Source::Screen(duplication) => duplication,
+            Source::App(region) => {
+                let updated = region.acquire(timeout_ms, &self.context, &self.latest).map_err(CaptureError::Lost)?;
+                self.have_frame |= updated;
+                return Ok(if updated { Acquired::Updated } else { Acquired::Idle });
+            }
+        };
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource = None;
-            match self.duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource) {
+            match duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(Acquired::Idle),
                 Err(e) => return Err(CaptureError::Lost(e.to_string())),
@@ -335,7 +371,7 @@ impl Capture {
                     self.have_frame = true;
                 }
             }
-            let released = self.duplication.ReleaseFrame();
+            let released = duplication.ReleaseFrame();
             if let Err(e) = released {
                 return Err(CaptureError::Lost(e.to_string()));
             }

@@ -202,7 +202,12 @@ impl Stream {
         on_packet: Box<dyn FnMut(VideoPacket) -> bool + Send>,
         on_stopped: Box<dyn FnOnce() + Send>,
     ) -> Result<Stream, String> {
-        let Some(link) = current() else {
+        // An app's window is this user's, and Windows shows it to this user's programs only.
+        let app = display >= wire::APP_BASE;
+        if app {
+            lidlink_capture::raise(display);
+        }
+        let Some(link) = current().filter(|_| !app) else {
             let stream = lidlink_capture::VideoStream::start(display, max_width, fps, bitrate, on_packet, on_stopped)?;
             eprintln!("capturing with {}", stream.stats().encoder);
             return Ok(Stream::Local(stream));
