@@ -1,6 +1,9 @@
 #![windows_subsystem = "windows"]
 //! Lidlink for Windows: lets the Lidlink iPhone app see and control this PC.
 
+#[macro_use]
+extern crate lidlink_core;
+
 mod autostart;
 mod bonjour;
 mod curtain;
@@ -32,11 +35,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn usage() -> ! {
-    eprintln!("lidlink [--background] [--port N] [--pair-url URL] [--dry-input] [--store PATH] [--no-ui]");
+    std::eprintln!("lidlink [--background] [--port N] [--pair-url URL] [--dry-input] [--store PATH] [--no-ui]");
     std::process::exit(2)
 }
 
 fn main() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!("panic");
+        print(info);
+    }));
     // Design check: paints the window into a PNG and exits, before anything touches a running Lidlink.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(at) = args.iter().position(|a| a == "--render-ui") {

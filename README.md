@@ -22,7 +22,7 @@ sound, share the clipboard and send files either way, at home or away.
 - Pictures of the PC's screens on the phone's home screen, and sharp screenshots
 - The lock screen and administrator prompts: type your PIN or password, or click **Yes**, from the phone
 - Darkening the PC's own screens while you work on it from the phone
-- Sleep, restart and shut down from the phone, and waking other computers on the same network
+- Lock, sleep, restart and shut down from the phone, and waking other computers on the same network
 - Adding the PC from a phone nearby without the code: both show the same six digits and you allow it on the PC
 - Connecting from outside the home network, without a VPN or opening ports
 
@@ -99,10 +99,10 @@ release build:
 
 ```powershell
 .\installer\notices.ps1
-iscc /DAppVersion=0.1.5 installer\lidlink.iss
+iscc /DAppVersion=0.1.6 installer\lidlink.iss
 ```
 
-The installer is `target\installer\Lidlink-Setup-0.1.5.exe`.
+The installer is `target\installer\Lidlink-Setup-0.1.6.exe`.
 
 ## License
 

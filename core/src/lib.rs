@@ -13,6 +13,19 @@ pub struct Rect {
     pub height: i32,
 }
 
+/// The time in front of a log line, in the PC's own time zone.
+pub fn clock() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// Stands in for std's `eprintln!` in the crates that take it with `#[macro_use]`: stderr is the log file there, and
+/// each line starts with the time.
+#[macro_export]
+macro_rules! eprintln {
+    ($($arg:tt)*) => { ::std::eprintln!("{} {}", $crate::clock(), ::std::format_args!($($arg)*)) };
+}
+
 /// Seconds since 2001-01-01, how Swift's JSONEncoder writes a `Date` by default.
 pub fn swift_now() -> f64 {
     let unix = std::time::SystemTime::now()

@@ -4,13 +4,47 @@ use crate::host::Host;
 use crate::session::Session;
 use lidlink_core::wire::TAILNET_PORT;
 use openssl::ssl::{Ssl, SslContext};
-use socket2::{Domain, Protocol, Socket, Type};
-use std::net::SocketAddr;
+use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
+
+/// Anyone who can reach the port can open connections before proving anything: their number is bounded, and one
+/// device's too, so it cannot keep the paired phones out.
+const HANDSHAKES: usize = 64;
+const HANDSHAKES_PER_ADDRESS: usize = 8;
+
+/// Handshakes under way, by address.
+type Handshakes = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
+struct Slot(Handshakes, IpAddr);
+
+impl Slot {
+    fn take(handshakes: &Handshakes, from: IpAddr) -> Option<Slot> {
+        let mut open = handshakes.lock().unwrap();
+        if open.values().sum::<usize>() >= HANDSHAKES || open.get(&from).is_some_and(|&n| n >= HANDSHAKES_PER_ADDRESS) {
+            return None;
+        }
+        *open.entry(from).or_default() += 1;
+        Some(Slot(handshakes.clone(), from))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut open = self.0.lock().unwrap();
+        if let Some(n) = open.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.1);
+            }
+        }
+    }
+}
 
 fn bind(address: SocketAddr, dual: bool) -> std::io::Result<TcpListener> {
     let domain = if address.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
@@ -45,16 +79,18 @@ pub async fn serve(host: Arc<Host>, listener: TcpListener, context: SslContext) 
         host.port.store(address.port(), Ordering::Relaxed);
         eprintln!("listening on {address}");
     }
-    // Anyone who can reach the port can open connections before proving anything: their number is bounded.
-    let handshakes = Arc::new(tokio::sync::Semaphore::new(32));
+    let handshakes = Handshakes::default();
+    // As on the Mac: a phone that left without a word is noticed in about 11 s, so the screens don't stay dark for it.
+    let keepalive = TcpKeepalive::new().with_time(Duration::from_secs(5)).with_interval(Duration::from_secs(2)).with_retries(3);
     let failures = Arc::new(AtomicU64::new(0));
     loop {
         let Ok((tcp, remote)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         };
-        let Ok(permit) = handshakes.clone().try_acquire_owned() else { continue };
+        let Some(slot) = Slot::take(&handshakes, unmap(remote).ip()) else { continue };
         let _ = tcp.set_nodelay(true);
+        let _ = SockRef::from(&tcp).set_tcp_keepalive(&keepalive);
         let host = host.clone();
         let context = context.clone();
         let failures = failures.clone();
@@ -73,7 +109,7 @@ pub async fn serve(host: Arc<Host>, listener: TcpListener, context: SslContext) 
                 }
                 Err(_) => return,
             }
-            drop(permit);
+            drop(slot);
             let (reader, writer) = tokio::io::split(stream);
             Session::run(host, reader, writer, false, Some(unmap(remote)), local.map(unmap)).await;
         });
@@ -88,5 +124,23 @@ fn unmap(address: SocketAddr) -> SocketAddr {
             None => address,
         },
         v4 => v4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_address_cannot_take_every_handshake() {
+        let handshakes = Handshakes::default();
+        let (one, other) = (IpAddr::from([192, 168, 1, 2]), IpAddr::from([192, 168, 1, 3]));
+        let mut held: Vec<Slot> = (0..HANDSHAKES_PER_ADDRESS).map(|_| Slot::take(&handshakes, one).expect("under the limit")).collect();
+        assert!(Slot::take(&handshakes, one).is_none());
+        assert!(Slot::take(&handshakes, other).is_some());
+        held.pop();
+        assert!(Slot::take(&handshakes, one).is_some());
+        held.clear();
+        assert!(handshakes.lock().unwrap().is_empty());
     }
 }

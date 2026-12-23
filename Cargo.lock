@@ -649,7 +649,7 @@ dependencies = [
  "hyper",
  "libc",
  "pin-project-lite",
- "socket2 0.6.7",
+ "socket2",
  "sync_wrapper",
  "tokio",
  "tower-service",
@@ -835,7 +835,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "lidlink-audio"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "lidlink-core",
  "png",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-away"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -860,7 +860,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "socket2 0.5.10",
+ "socket2",
  "tokio",
  "tokio-tungstenite",
  "webpki-roots 1.0.12",
@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-capture"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "lidlink-core",
  "windows 0.61.3",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -887,11 +887,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "windows 0.61.3",
 ]
 
 [[package]]
 name = "lidlink-files"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "lidlink-core",
  "serde",
@@ -901,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-host"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -918,7 +919,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "socket2 0.5.10",
+ "socket2",
  "tokio",
  "tokio-openssl",
  "windows 0.61.3",
@@ -928,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "lidlink-input"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "lidlink-core",
  "png",
@@ -1188,7 +1189,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.6.7",
+ "socket2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1226,7 +1227,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.7",
+ "socket2",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -1523,16 +1524,6 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "socket2"
-version = "0.5.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
-dependencies = [
- "libc",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
@@ -1680,7 +1671,7 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "signal-hook-registry",
- "socket2 0.6.7",
+ "socket2",
  "tokio-macros",
  "windows-link 0.101.0",
 ]

@@ -2,6 +2,9 @@
 //! of one fixed UDP port from STUN, swapped with the phone through Lidlink's mailbox, a QUIC endpoint on that port
 //! that dials the calling phone (punching both routers) and listens for it, trusted by certificate fingerprint.
 
+#[macro_use]
+extern crate lidlink_core;
+
 mod identity;
 mod portmap;
 mod rendezvous;

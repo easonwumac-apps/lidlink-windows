@@ -2,6 +2,34 @@
 
 What changed in each version of Lidlink for Windows, newest first. 每一版的英文說明之後附有中文。
 
+## 0.1.6 - 2026-12-23
+
+Lock the PC from your phone, and send many files at once without losing any.
+
+### New
+
+- Lock the PC from the phone. This needs version 1.0.2 or later of the Lidlink app.
+
+### Fixed
+
+- Sending more than 16 files to the phone at once: they now go one after another and all arrive. Before, some were lost.
+- When the phone suddenly loses its connection at home, the PC notices within seconds. Before, it could take more than a minute, with the PC's screens still darkened and the PC kept awake.
+- Another device on your network can no longer easily keep your phone from connecting by opening many connections to the PC.
+
+### Good to know
+
+- From outside your home network, the pairing code now works only while the window shows it and for three minutes after. Phones already paired are not affected.
+
+### 中文
+
+用手機就能鎖定 PC，一次傳很多檔案也不會漏掉。
+
+- **新功能**：可以從手機鎖定 PC。手機上的 Lidlink 需要 1.0.2 或更新的版本。
+- **修正**：一次傳送超過 16 個檔案到手機時，現在會一個接一個傳，全部送達。以前會漏掉一部分。
+- **修正**：在家中手機突然斷線時，PC 幾秒內就會發現。以前可能要一分多鐘，這段時間 PC 的螢幕仍然是暗的，也不會進入睡眠。
+- **修正**：同一個網路內的其他裝置，不能再輕易用大量連線擋住你的手機。
+- **請注意**：從外面的網路配對時，配對碼只在視窗顯示時和之後三分鐘內有效。已經配對的手機不受影響。
+
 ## 0.1.5 - 2026-12-22
 
 A smoother picture when you connect from outside, on more networks.

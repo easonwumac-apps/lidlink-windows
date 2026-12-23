@@ -1,5 +1,8 @@
 //! Injects the phone's input into Windows and watches the pointer for it.
 
+#[macro_use]
+extern crate lidlink_core;
+
 mod cursor;
 mod injector;
 mod keys;

@@ -1,5 +1,8 @@
 //! Screen capture (DXGI desktop duplication) and hardware video encoding for the Windows host.
 
+#[macro_use]
+extern crate lidlink_core;
+
 mod annexb;
 mod cpu;
 mod desktop;

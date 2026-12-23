@@ -1,5 +1,8 @@
 //! Sound and clipboard of the Windows host.
 
+#[macro_use]
+extern crate lidlink_core;
+
 mod capture;
 mod clipboard;
 mod convert;

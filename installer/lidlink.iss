@@ -2,7 +2,7 @@
 ; (run from the repository root, after `cargo build --release`).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.5"
+  #define AppVersion "0.1.6"
 #endif
 
 #define AppName "Lidlink"

@@ -24,7 +24,7 @@ lidlink-away = { path = "../away" }
 tokio = { version = "1", features = ["full"] }
 openssl = "0.10"
 tokio-openssl = "0.6"
-socket2 = "0.5"
+socket2 = "0.6"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
