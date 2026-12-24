@@ -440,6 +440,7 @@ impl Host {
             can_capture: true,
             can_control: true,
             build: BUILD,
+            version: Some(env!("CARGO_PKG_VERSION").into()),
             tailnet: self.tailnet(),
             wake: crate::wake::own(),
             rekey: Some(true),

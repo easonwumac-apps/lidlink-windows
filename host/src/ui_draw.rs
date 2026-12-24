@@ -598,7 +598,11 @@ fn draw(gfx: &Gfx, rt: &ID2D1RenderTarget, cache: &mut Cache, art: &Art, v: &Vie
     let dot_c = (text_x + 4.0, status_y + status_h / 2.0);
     p.glow(Rect::new(dot_c.0 - 4.0, dot_c.1 - 4.0, 8.0, 8.0), 4.0, dot, 4.0, 0.0);
     p.circle(dot_c.0, dot_c.1, 4.0, dot);
-    p.text(&status, text_x + 15.0, status_y, WIDTH - PAD - text_x - 15.0, 13.0, MEDIUM, muted(), Align::Left);
+    let version = concat!("Lidlink ", env!("CARGO_PKG_VERSION"));
+    let version_w = p.gfx.measure(version, 11.0, REGULAR);
+    let version_h = p.gfx.text(version, 11.0, REGULAR, version_w + 4.0, Align::Left).h;
+    p.text(version, WIDTH - PAD - version_w, status_y + (status_h - version_h) / 2.0, version_w + 4.0, 11.0, REGULAR, muted(), Align::Left);
+    p.text(&status, text_x + 15.0, status_y, WIDTH - PAD - version_w - 12.0 - text_x - 15.0, 13.0, MEDIUM, muted(), Align::Left);
 
     let row_top = PAD + 58.0 + 22.0;
 

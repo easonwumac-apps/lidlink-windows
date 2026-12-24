@@ -103,10 +103,10 @@ release build:
 
 ```powershell
 .\installer\notices.ps1
-iscc /DAppVersion=0.1.6 installer\lidlink.iss
+iscc /DAppVersion=0.1.8 installer\lidlink.iss
 ```
 
-The installer is `target\installer\Lidlink-Setup-0.1.6.exe`.
+The installer is `target\installer\Lidlink-Setup-0.1.8.exe`.
 
 ## License
 

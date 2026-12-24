@@ -2,6 +2,20 @@
 
 What changed in each version of Lidlink for Windows, newest first. 每一版的英文說明之後附有中文。
 
+## 0.1.8 - 2026-12-24
+
+You can see which version of Lidlink your PC runs.
+
+### New
+
+- The window shows Lidlink's version at the top right. The icon next to the clock shows it too when you point at it.
+
+### 中文
+
+現在可以看到 PC 上的 Lidlink 是哪個版本。
+
+- **新功能**：視窗右上方會顯示 Lidlink 的版本。把滑鼠移到時鐘旁的圖示上，也看得到。
+
 ## 0.1.7 - 2026-12-24
 
 The PC's desktop can take the shape of the screen you view it on, and one app can be shown by itself.

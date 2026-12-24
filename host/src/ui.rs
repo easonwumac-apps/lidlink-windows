@@ -198,7 +198,7 @@ unsafe fn add_tray(window: HWND) {
         hIcon: icon(GetSystemMetrics(SM_CXSMICON)),
         ..Default::default()
     };
-    for (slot, unit) in data.szTip.iter_mut().zip("Lidlink".encode_utf16()) {
+    for (slot, unit) in data.szTip.iter_mut().zip(concat!("Lidlink ", env!("CARGO_PKG_VERSION")).encode_utf16()) {
         *slot = unit;
     }
     let _ = Shell_NotifyIconW(NIM_ADD, &data);

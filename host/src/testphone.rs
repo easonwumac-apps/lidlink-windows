@@ -191,7 +191,7 @@ async fn main() {
         match kind {
             frame::INFO => {
                 let parsed: HostInfo = serde_json::from_slice(&body).expect("host info json");
-                println!("info: {} / {} / displays {:?}", parsed.name, parsed.model, parsed.displays.iter().map(|d| (d.id, d.width, d.height, d.scale)).collect::<Vec<_>>());
+                println!("info: {} / {} / version {:?} / displays {:?}", parsed.name, parsed.model, parsed.version, parsed.displays.iter().map(|d| (d.id, d.width, d.height, d.scale)).collect::<Vec<_>>());
                 for a in &parsed.apps {
                     println!("app: {} / {} / {} at {},{} {}x{}", a.id, a.name, a.bundle, a.x, a.y, a.width, a.height);
                 }

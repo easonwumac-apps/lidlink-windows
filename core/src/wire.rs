@@ -125,6 +125,9 @@ pub struct HostInfo {
     pub can_capture: bool,
     pub can_control: bool,
     pub build: i64,
+    /// Lidlink's own version ("0.1.7"), for the phone to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailnet: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
