@@ -7,7 +7,7 @@ use lidlink_core::wire::AwayAddress;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ pub struct MediaSender {
     v6: Option<Arc<UdpSocket>>,
     path: Mutex<Option<(Arc<UdpSocket>, SocketAddr)>>,
     frames: Mutex<HashMap<u32, u32>>,
+    sent: AtomicUsize,
     /// The STUN question in flight: its transaction, and where the answer goes.
     asked: Mutex<Option<([u8; 12], mpsc::Sender<stun::Mapped>)>>,
     stopped: AtomicBool,
@@ -49,6 +50,7 @@ impl MediaSender {
             v6: if loopback_only { None } else { socket(Domain::IPV6, "[::]:0".parse().unwrap()) },
             path: Mutex::new(None),
             frames: Mutex::new(HashMap::new()),
+            sent: AtomicUsize::new(0),
             asked: Mutex::new(None),
             stopped: AtomicBool::new(false),
             decided: AtomicBool::new(false),
@@ -171,6 +173,11 @@ impl MediaSender {
         });
     }
 
+    /// Bytes sent since the last call.
+    pub fn take_sent(&self) -> usize {
+        self.sent.swap(0, Ordering::Relaxed)
+    }
+
     /// False when there is no path or the frame was too big (the caller then asks for a keyframe).
     pub fn send(&self, payload: &[u8], display: u32, keyframe: bool) -> bool {
         let Some((socket, to)) = self.path.lock().unwrap().clone() else { return false };
@@ -195,9 +202,11 @@ impl MediaSender {
                 parity_count: parity.len() as u8,
                 keyframe,
             };
-            if socket.send_to(&self.sealer.seal(&header, shard), to).is_err() {
+            let packet = self.sealer.seal(&header, shard);
+            if socket.send_to(&packet, to).is_err() {
                 return false;
             }
+            self.sent.fetch_add(packet.len(), Ordering::Relaxed);
         }
         true
     }

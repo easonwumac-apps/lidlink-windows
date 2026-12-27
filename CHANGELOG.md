@@ -2,6 +2,25 @@
 
 What changed in each version of Lidlink for Windows, newest first. 每一版的英文說明之後附有中文。
 
+## 0.1.9 - 2026-12-27
+
+Scan the pairing code with the phone's own camera, and a sharper picture on your own network.
+
+### Changed
+
+- The pairing code now opens Lidlink straight from the iPhone's Camera. If Lidlink is not on the phone yet, the page it opens leads to the App Store.
+
+### Fixed
+
+- The picture no longer loses quality while the screen stands still. On Wi-Fi a resting phone was taken for a slow network.
+
+### 中文
+
+現在可以直接用手機相機掃描配對 QR 碼，在自己的網路上畫面也更清楚。
+
+- **調整**：用 iPhone 的相機掃描配對 QR 碼，就會直接打開 Lidlink。手機還沒安裝時，會打開帶你到 App Store 的網頁。
+- **修正**：畫面靜止時不再變模糊。先前手機在 Wi-Fi 上休息時，會被誤認為網路太慢。
+
 ## 0.1.8 - 2026-12-24
 
 You can see which version of Lidlink your PC runs.

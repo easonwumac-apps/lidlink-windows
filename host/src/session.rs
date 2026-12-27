@@ -48,13 +48,16 @@ impl Rate {
     }
 
     /// Lower fast when frames are lost, raise slowly while they all arrive (the Mac's rule).
-    fn adapt(&mut self, feedback: &MediaFeedback, ceiling: i64, elapsed: f64) {
+    fn adapt(&mut self, feedback: &MediaFeedback, sent: usize, ceiling: i64, elapsed: f64) {
         let total = feedback.received + feedback.lost;
         let loss = if total > 0 { feedback.lost as f64 / total as f64 } else { 0.0 };
         if feedback.frames > 0 {
             self.quickest = self.quickest.min(feedback.spread);
         }
-        let queueing = feedback.frames > 0 && feedback.spread > (self.quickest * 2.0).max(self.quickest + 15.0);
+        // Only while much is sent: over a still picture the phone's Wi-Fi dozes between packets, which is no queue (2026-12-26).
+        let queueing = feedback.frames > 0
+            && feedback.spread > (self.quickest * 2.0).max(self.quickest + 15.0)
+            && (sent * 8) as f64 / elapsed.max(0.2) > self.bitrate as f64 * 0.3;
         let rate = |shards: i64| (shards * SHARD_SIZE as i64 * 8) as f64 / elapsed.max(0.2);
         let bitrate = self.bitrate as f64;
         self.bitrate = if feedback.dropped > 0 && loss > 0.1 && rate(total) > bitrate / 2.0 {
@@ -618,11 +621,12 @@ impl Session {
 
     fn adapt(&self, feedback: MediaFeedback) {
         let Some(ceiling) = self.watch.lock().unwrap().as_ref().map(|w| w.bitrate) else { return };
+        let sent = self.media.lock().unwrap().as_ref().map_or(0, |media| media.take_sent());
         {
             let mut rate = self.rate.lock().unwrap();
             let elapsed = rate.heard.elapsed().as_secs_f64();
             rate.heard = std::time::Instant::now();
-            rate.adapt(&feedback, ceiling, elapsed);
+            rate.adapt(&feedback, sent, ceiling, elapsed);
         }
         self.share_rate();
     }
@@ -705,10 +709,20 @@ mod tests {
         assert_eq!(rate.share(2), 2_000_000);
         rate.searching = false;
         let flooded = MediaFeedback { received: 85, lost: 620, repaired: 0, frames: 1, dropped: 14, spread: 40.0 };
-        rate.adapt(&flooded, 25_000_000, 0.25);
+        rate.adapt(&flooded, 780_000, 25_000_000, 0.25);
         assert_eq!(rate.bitrate, 2_393_600);
         rate.bitrate = 25_000_000;
-        rate.adapt(&MediaFeedback { received: 700, lost: 20, repaired: 20, frames: 15, dropped: 0, spread: 5.0 }, 25_000_000, 0.25);
+        rate.adapt(&MediaFeedback { received: 700, lost: 20, repaired: 20, frames: 15, dropped: 0, spread: 5.0 }, 780_000, 25_000_000, 0.25);
         assert_eq!(rate.bitrate, 17_500_000);
+    }
+
+    #[test]
+    fn a_still_picture_is_no_full_line() {
+        let mut rate = Rate { bitrate: 20_000_000, quickest: 1.0, searching: false, heard: std::time::Instant::now() };
+        let slow = MediaFeedback { received: 9, lost: 0, repaired: 0, frames: 2, dropped: 0, spread: 30.0 };
+        rate.adapt(&slow, 10_000, 25_000_000, 0.25);
+        assert_eq!(rate.bitrate, 21_000_000);
+        rate.adapt(&slow, 600_000, 25_000_000, 0.25);
+        assert_eq!(rate.bitrate, 17_850_000);
     }
 }

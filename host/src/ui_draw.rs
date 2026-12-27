@@ -767,9 +767,10 @@ fn draw(gfx: &Gfx, rt: &ID2D1RenderTarget, cache: &mut Cache, art: &Art, v: &Vie
     out
 }
 
-/// Whole-pixel modules keep the code crisp at any scale.
+/// Whole-pixel modules keep the code crisp at any scale. The page opens Lidlink, or gets it first, from the phone's own camera;
+/// the link with its key sits after the #, which never leaves the phone (`Pairing.scanURL` in the apps).
 fn draw_qr(p: &P, v: &View, area: Rect) {
-    let Ok(code) = qrcode::QrCode::new(v.pair_url.as_bytes()) else { return };
+    let Ok(code) = qrcode::QrCode::new(format!("https://agentmesh.uk/lidlink/pair/#{}", v.pair_url).as_bytes()) else { return };
     let n = code.width();
     let colors = code.to_colors();
     let s = v.scale;
