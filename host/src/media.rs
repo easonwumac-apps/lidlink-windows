@@ -110,10 +110,12 @@ impl MediaSender {
         socket.local_addr().ok().map(|a| a.port())
     }
 
-    /// Probes every candidate every 150 ms for up to 4 s.
-    pub fn connect(self: &Arc<Self>, candidates: Vec<SocketAddr>) {
+    /// Probes every candidate every 150 ms for up to 4 s. `wait`: lets the phone's packets go first, since some routers shut a port
+    /// for good when ours reach it before any went out.
+    pub fn connect(self: &Arc<Self>, candidates: Vec<SocketAddr>, wait: Duration) {
         let this = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("media-probe".into()).spawn(move || {
+            std::thread::sleep(wait);
             let deadline = Instant::now() + Duration::from_secs(4);
             let mut number = 0u32;
             loop {
@@ -253,7 +255,7 @@ mod tests {
         let sender = MediaSender::start(&key, true, move |ok| tx.send(ok).unwrap()).unwrap();
         let phone = UdpSocket::bind("127.0.0.1:0").unwrap();
         phone.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        sender.connect(vec![phone.local_addr().unwrap()]);
+        sender.connect(vec![phone.local_addr().unwrap()], Duration::ZERO);
         let opener = Sealer::new(&key, false).unwrap();
         let mut buffer = [0u8; 2048];
         let (n, from) = phone.recv_from(&mut buffer).unwrap();
@@ -277,7 +279,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let sender = MediaSender::start(&key, true, move |ok| tx.send(ok).unwrap()).unwrap();
         let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
-        sender.connect(vec![silent.local_addr().unwrap()]);
+        sender.connect(vec![silent.local_addr().unwrap()], Duration::ZERO);
         let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
         let servers = vec![dead.local_addr().unwrap().to_string(), stun_server()];
         sender.locate(servers, move |address| {

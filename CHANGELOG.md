@@ -2,6 +2,20 @@
 
 What changed in each version of Lidlink for Windows, newest first. 每一版的英文說明之後附有中文。
 
+## 0.1.10 - 2026-12-28
+
+A better chance of a direct picture when you are away from home.
+
+### Fixed
+
+- Some public and office networks shut the way to your PC when its packets came before your device's own. Away from home, the PC now lets your device go first, so the picture can come straight to it more often.
+
+### 中文
+
+出門在外時，畫面更有機會直接連到你的電腦。
+
+- **修正**：有些公共或公司網路，會因為電腦的封包比你的裝置先到而擋掉連線。現在出門在外時，電腦會讓你的裝置先送，畫面就更有機會直接連上。
+
 ## 0.1.9 - 2026-12-27
 
 Scan the pairing code with the phone's own camera, and a sharper picture on your own network.

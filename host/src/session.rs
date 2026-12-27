@@ -598,7 +598,8 @@ impl Session {
         }
         candidates.dedup();
         *self.media.lock().unwrap() = Some(sender.clone());
-        sender.connect(candidates);
+        let away = self.local.is_none() && !loopback;
+        sender.connect(candidates, std::time::Duration::from_millis(if away { 700 } else { 0 }));
         if let Some(local) = self.local {
             let ip = match local.ip() {
                 IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
