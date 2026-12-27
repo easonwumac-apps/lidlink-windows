@@ -9,5 +9,5 @@ mod keys;
 mod textfocus;
 
 pub use cursor::CursorWatch;
-pub use injector::Injector;
+pub use injector::{idle, nudge, Injector};
 pub use textfocus::TextFocus;

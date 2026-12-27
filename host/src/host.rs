@@ -1,5 +1,6 @@
 //! Everything one running host knows: its id, its phones and the pairing code on screen, and the linked sessions.
 
+use crate::helper::InputJob;
 use crate::session::Session;
 use crate::store::{State, Store};
 use crate::tls::PskTable;
@@ -12,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CODE_LIFETIME: Duration = Duration::from_secs(3 * 60);
+/// Under the one minute a screen saver can be set to.
+const NUDGE_AFTER: Duration = Duration::from_secs(30);
 pub const BUILD: i64 = 1;
 
 #[derive(Debug, Clone)]
@@ -41,6 +44,7 @@ pub struct UiState {
     pub update: Option<UiUpdate>,
     pub away_enabled: bool,
     pub update_check: bool,
+    pub no_lock: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -80,7 +84,7 @@ pub struct Host {
     next_session: AtomicU64,
     pub port: AtomicU16,
     /// Keys are paced, so they go in on a thread of their own.
-    injector: Mutex<Option<std::sync::mpsc::Sender<Option<lidlink_core::wire::InputEvent>>>>,
+    injector: Mutex<Option<std::sync::mpsc::Sender<InputJob>>>,
     /// The apps last told to the phones.
     apps: Mutex<Vec<lidlink_core::wire::App>>,
     cursor: Mutex<Option<lidlink_input::CursorWatch>>,
@@ -303,6 +307,29 @@ impl Host {
         }
     }
 
+    pub fn no_lock(&self) -> bool {
+        self.state.lock().unwrap().no_lock
+    }
+
+    pub fn set_no_lock(&self, on: bool) {
+        if self.save_switch(|s| &mut s.no_lock, on) {
+            self.refresh_ui();
+        }
+    }
+
+    /// The display request does not hold back a screen saver or the idle lock; input does.
+    fn keep_unlocked(&self) {
+        if self.options.dry_input || !self.awake.is_held() || !self.no_lock() || lidlink_input::idle() < NUDGE_AFTER {
+            return;
+        }
+        if crate::desktop_link::nudge() {
+            return;
+        }
+        if let Some(injector) = self.injector.lock().unwrap().as_ref() {
+            let _ = injector.send(InputJob::Nudge);
+        }
+    }
+
     pub fn fingerprint(&self) -> Option<[u8; 32]> {
         self.state.lock().unwrap().cert.as_ref().map(|c| pairing::sha256(&[c]))
     }
@@ -323,6 +350,7 @@ impl Host {
     /// Once a second: a code past its lifetime is replaced.
     pub fn tick(self: &Arc<Self>) {
         self.apps_changed();
+        self.keep_unlocked();
         if self.desktop_pending() {
             self.update_desktop();
         }
@@ -413,9 +441,9 @@ impl Host {
             .collect();
         let expires_in = self.codes.lock().unwrap().until.saturating_duration_since(Instant::now()).as_secs();
         let pair_url = self.pair_url();
-        let (away_enabled, update_check) = {
+        let (away_enabled, update_check, no_lock) = {
             let state = self.state.lock().unwrap();
-            (state.away_enabled, state.update_check)
+            (state.away_enabled, state.update_check, state.no_lock)
         };
         self.ui.send_modify(|ui| {
             ui.name = self.name.clone();
@@ -424,6 +452,7 @@ impl Host {
             ui.devices = devices;
             ui.away_enabled = away_enabled;
             ui.update_check = update_check;
+            ui.no_lock = no_lock;
         });
     }
 
@@ -685,7 +714,7 @@ impl Host {
     fn release_input(&self) {
         crate::desktop_link::release();
         if let Some(injector) = self.injector.lock().unwrap().as_mut() {
-            let _ = injector.send(None);
+            let _ = injector.send(InputJob::Release);
         }
     }
 
@@ -701,7 +730,7 @@ impl Host {
         }
         match self.injector.lock().unwrap().as_mut() {
             Some(injector) => {
-                let _ = injector.send(Some(event.clone()));
+                let _ = injector.send(InputJob::Event(event.clone()));
             }
             None => {
                 if !matches!(event, lidlink_core::wire::InputEvent::Move { .. }) {

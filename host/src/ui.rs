@@ -40,6 +40,7 @@ const ID_MENU_LIFT: usize = 204;
 const ID_MENU_UPDATE: usize = 205;
 const ID_MENU_AWAY: usize = 206;
 const ID_MENU_UPDATE_CHECK: usize = 207;
+const ID_MENU_NO_LOCK: usize = 208;
 const TIMER_REFRESH: usize = 1;
 const TIMER_COPIED: usize = 2;
 const TIMER_CLIPBOARD: usize = 3;
@@ -249,6 +250,8 @@ unsafe fn tray_menu(window: HWND) {
     let _ = AppendMenuW(menu, MF_STRING | checked, ID_MENU_AUTOSTART, &HSTRING::from(words.open_at_login));
     let checked = if state.away_enabled { MF_CHECKED } else { MF_UNCHECKED };
     let _ = AppendMenuW(menu, MF_STRING | checked, ID_MENU_AWAY, &HSTRING::from(words.away_switch));
+    let checked = if state.no_lock { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(menu, MF_STRING | checked, ID_MENU_NO_LOCK, &HSTRING::from(words.no_lock_switch));
     let checked = if state.update_check { MF_CHECKED } else { MF_UNCHECKED };
     let _ = AppendMenuW(menu, MF_STRING | checked, ID_MENU_UPDATE_CHECK, &HSTRING::from(words.updates_switch));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -521,6 +524,11 @@ unsafe extern "system" fn proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 ID_MENU_UPDATE_CHECK => {
                     if let Some(host) = HOST.get() {
                         host.set_update_check(!host.update_check_enabled());
+                    }
+                }
+                ID_MENU_NO_LOCK => {
+                    if let Some(host) = HOST.get() {
+                        host.set_no_lock(!host.no_lock());
                     }
                 }
                 ID_MENU_QUIT => quit(window),

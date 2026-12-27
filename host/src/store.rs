@@ -25,6 +25,9 @@ pub struct State {
     /// The daily check for a newer release.
     #[serde(default = "yes")]
     pub update_check: bool,
+    /// No screen saver or automatic lock while a phone watches: off until the owner asks for it.
+    #[serde(default)]
+    pub no_lock: bool,
 }
 
 fn yes() -> bool {
@@ -33,7 +36,7 @@ fn yes() -> bool {
 
 impl Default for State {
     fn default() -> State {
-        State { host_id: String::new(), devices: Vec::new(), cert: None, key: None, away_port: 0, away_enabled: true, update_check: true }
+        State { host_id: String::new(), devices: Vec::new(), cert: None, key: None, away_port: 0, away_enabled: true, update_check: true, no_lock: false }
     }
 }
 
@@ -164,5 +167,14 @@ mod tests {
         assert!(!back.away_enabled && !back.update_check);
         let mixed: State = serde_json::from_str(r#"{"updateCheck":false}"#).unwrap();
         assert!(mixed.away_enabled && !mixed.update_check);
+    }
+
+    #[test]
+    fn no_lock_is_off_until_chosen() {
+        let old: State = serde_json::from_str(r#"{"hostId":"abcdefghjk","devices":[]}"#).unwrap();
+        assert!(!old.no_lock && !State::default().no_lock);
+        let on = State { no_lock: true, ..Default::default() };
+        let back: State = serde_json::from_slice(&serde_json::to_vec(&on).unwrap()).unwrap();
+        assert!(back.no_lock);
     }
 }

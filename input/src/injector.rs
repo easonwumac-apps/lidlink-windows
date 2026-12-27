@@ -3,6 +3,7 @@ use lidlink_core::wire::{Button, Gesture, InputEvent, Stroke};
 use lidlink_core::Rect;
 use std::collections::HashMap;
 use windows::Win32::Foundation::POINT;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
     POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
@@ -117,6 +118,24 @@ fn send(ops: &[Op]) {
     unsafe {
         SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
+}
+
+/// A pointer move of no distance: restarts the idle time Windows counts for the screen saver and the automatic lock.
+pub fn nudge() {
+    let still = MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE, time: 0, dwExtraInfo: 0 };
+    let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: still } };
+    unsafe {
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// How long since anyone used this session's mouse or keyboard, a phone included.
+pub fn idle() -> std::time::Duration {
+    let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let known = unsafe { GetLastInputInfo(&mut last) }.as_bool();
+    // Both are the low 32 bits of the uptime, which wrap after 49 days.
+    let idle = if known { unsafe { GetTickCount() }.wrapping_sub(last.dwTime) } else { 0 };
+    std::time::Duration::from_millis(idle.into())
 }
 
 /// Makes this thread's coordinates physical pixels until dropped, whatever the process's DPI awareness.
@@ -491,6 +510,29 @@ mod tests {
     /// What Windows does with a normalized coordinate: the pixel it lands on.
     fn landing(normalized: i32, origin: i32, size: i32) -> i32 {
         origin + (normalized as i64 * size as i64 / 65536) as i32
+    }
+
+    /// Needs a desktop that takes input: set LIDLINK_DISPLAY_TEST, as on the build machine.
+    #[test]
+    fn a_nudge_restarts_the_idle_time_and_leaves_the_pointer() {
+        if std::env::var_os("LIDLINK_DISPLAY_TEST").is_none() {
+            return;
+        }
+        let pointer = || {
+            let mut at = POINT::default();
+            unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) }.unwrap();
+            (at.x, at.y)
+        };
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let (before, at) = (idle(), pointer());
+        nudge();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while idle() >= before && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        eprintln!("idle {before:?} -> {:?}", idle());
+        assert!(before >= std::time::Duration::from_secs(1) && idle() < before);
+        assert_eq!(pointer(), at);
     }
 
     #[test]

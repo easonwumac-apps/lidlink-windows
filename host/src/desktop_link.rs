@@ -187,6 +187,11 @@ pub fn release() {
     }
 }
 
+/// False when no helper is linked: the caller sends it itself.
+pub fn nudge() -> bool {
+    current().map(|link| link.send(msg::NUDGE, &[])).is_some()
+}
+
 /// A display's video, captured by the helper when it is linked, else in this process.
 pub enum Stream {
     Local(lidlink_capture::VideoStream),

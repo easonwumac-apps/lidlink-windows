@@ -25,7 +25,7 @@ use windows::Win32::System::Threading::{
 };
 
 /// Lidlink to helper: [`START`] id display max_width fps bitrate; [`STOP`], [`KEYFRAME`] id; [`BITRATE`] id bits;
-/// [`UPDATE`] id max_width fps; [`INPUT`] an encoded input event; [`RELEASE`] nothing.
+/// [`UPDATE`] id max_width fps; [`INPUT`] an encoded input event; [`RELEASE`], [`NUDGE`] nothing.
 /// Helper to Lidlink: [`STARTED`] id and the encoder's name once its capture runs; [`VIDEO`] id and an encoded video
 /// packet; [`STOPPED`] id when it could not start or stopped.
 pub mod msg {
@@ -36,6 +36,7 @@ pub mod msg {
     pub const UPDATE: u8 = 5;
     pub const INPUT: u8 = 6;
     pub const RELEASE: u8 = 7;
+    pub const NUDGE: u8 = 8;
     pub const VIDEO: u8 = 10;
     pub const STOPPED: u8 = 11;
     pub const STARTED: u8 = 12;
@@ -191,7 +192,7 @@ impl Client {
             }
             self.handle(kind, &body, &out_tx, &input);
         }
-        let _ = input.send(None);
+        let _ = input.send(InputJob::Release);
         // The writer goes first: a capture thread waiting to queue a message is let go before it is joined.
         write.abort();
         let _ = write.await;
@@ -199,16 +200,19 @@ impl Client {
         tokio::task::spawn_blocking(move || drop(streams)).await.ok();
     }
 
-    fn handle(&self, kind: u8, body: &[u8], out: &tokio::sync::mpsc::Sender<Vec<u8>>, input: &mpsc::Sender<Option<InputEvent>>) {
+    fn handle(&self, kind: u8, body: &[u8], out: &tokio::sync::mpsc::Sender<Vec<u8>>, input: &mpsc::Sender<InputJob>) {
         let mut r = wire::Reader::new(body);
         match kind {
             msg::INPUT => {
                 if let Some(event) = InputEvent::decode(body) {
-                    let _ = input.send(Some(event));
+                    let _ = input.send(InputJob::Event(event));
                 }
             }
             msg::RELEASE => {
-                let _ = input.send(None);
+                let _ = input.send(InputJob::Release);
+            }
+            msg::NUDGE => {
+                let _ = input.send(InputJob::Nudge);
             }
             msg::START => {
                 let (Some(id), Some(display), Some(width), Some(fps), Some(bitrate)) = (r.u32(), r.u32(), r.u32(), r.u32(), r.u32()) else {
@@ -284,10 +288,17 @@ impl Client {
     }
 }
 
-/// Input goes through one thread that moves to whichever desktop gets input before each event. `None` lets go of
-/// every held key and button.
-pub fn input_thread(follow_desktop: bool) -> mpsc::Sender<Option<InputEvent>> {
-    let (tx, rx) = mpsc::channel::<Option<InputEvent>>();
+pub enum InputJob {
+    Event(InputEvent),
+    /// Lets go of every held key and button.
+    Release,
+    /// Restarts the idle time.
+    Nudge,
+}
+
+/// Input goes through one thread that moves to whichever desktop gets input before each event.
+pub fn input_thread(follow_desktop: bool) -> mpsc::Sender<InputJob> {
+    let (tx, rx) = mpsc::channel::<InputJob>();
     std::thread::spawn(move || {
         let mut injector = lidlink_input::Injector::new(Box::new(lidlink_capture::display_bounds));
         while let Ok(event) = rx.recv() {
@@ -295,8 +306,9 @@ pub fn input_thread(follow_desktop: bool) -> mpsc::Sender<Option<InputEvent>> {
                 lidlink_capture::attach_input_desktop();
             }
             match event {
-                Some(event) => injector.handle(&event),
-                None => injector.release_all(),
+                InputJob::Event(event) => injector.handle(&event),
+                InputJob::Release => injector.release_all(),
+                InputJob::Nudge => lidlink_input::nudge(),
             }
         }
         injector.release_all();

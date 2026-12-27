@@ -34,6 +34,7 @@ pub struct Words {
     pub away_off: &'static str,
     pub away_switch: &'static str,
     pub updates_switch: &'static str,
+    pub no_lock_switch: &'static str,
     pub tray_show: &'static str,
     pub tray_none: &'static str,
     /// Followed by the phone's name.
@@ -76,6 +77,7 @@ const EN: Words = Words {
     away_off: "Away from home is off",
     away_switch: "Connect from away",
     updates_switch: "Check for updates",
+    no_lock_switch: "Don't lock automatically while connected",
     tray_show: "Open Lidlink",
     tray_none: "No phone connected",
     tray_connected: "Connected: ",
@@ -115,6 +117,7 @@ const ZH: Words = Words {
     away_off: "在外連線已關閉",
     away_switch: "在外也能連線",
     updates_switch: "自動檢查更新",
+    no_lock_switch: "連線時不要自動鎖定",
     tray_show: "打開 Lidlink",
     tray_none: "沒有已連線的手機",
     tray_connected: "已連線：",

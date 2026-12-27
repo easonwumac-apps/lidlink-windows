@@ -2,6 +2,20 @@
 
 What changed in each version of Lidlink for Windows, newest first. 每一版的英文說明之後附有中文。
 
+## 0.1.11 - 2026-12-28
+
+Your PC can stay unlocked while you use it from the phone.
+
+### Added
+
+- **Don't lock automatically while connected** in the tray menu, off at first. The screen already stayed on while a phone showed it; with this on, the screen saver and the automatic lock wait too. Anyone at the PC can use it in the meantime. Locking it yourself still works.
+
+### 中文
+
+用手機操作時，電腦可以不要自己鎖定。
+
+- **新功能**：系統匣選單多了「連線時不要自動鎖定」，預設關閉。手機顯示畫面時，螢幕本來就會保持開著；打開這個開關後，螢幕保護程式和自動鎖定也會等你用完。這段時間，電腦旁邊的人也能使用它。你仍然可以自己鎖定。
+
 ## 0.1.10 - 2026-12-28
 
 A better chance of a direct picture when you are away from home.
